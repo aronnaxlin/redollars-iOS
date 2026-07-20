@@ -37,7 +37,8 @@ struct MessageBubble: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.top, item.isGroupStart ? 6 : 1)
+        // 组间留白明显大于组内；组内也不要贴死，留一点呼吸感
+        .padding(.top, item.isGroupStart ? 8 : 3)
     }
 
     // MARK: - 组件
@@ -65,8 +66,10 @@ struct MessageBubble: View {
             .textSelection(.enabled)
     }
 
+    /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。
+    /// 这样深浅色、强调色、以及 iOS 26 的 Liquid Glass 都能自动适配。
     private var bubbleBackground: some ShapeStyle {
-        isOutgoing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary)
+        isOutgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary)
     }
 
     /// 昵称用发送者的专属色；解析失败退回次要色
