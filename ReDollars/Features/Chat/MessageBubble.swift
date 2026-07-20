@@ -59,31 +59,11 @@ struct MessageBubble: View {
         Text(message.message)
             .font(.body)
             .foregroundStyle(isOutgoing ? .white : .primary)
-            .padding(.horizontal, 12)
+            .padding(.leading, isOutgoing ? 12 : 17)
+            .padding(.trailing, isOutgoing ? 17 : 12)
             .padding(.vertical, 7)
-            .background { bubbleSurface }
+            .background(bubbleBackground, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
             .textSelection(.enabled)
-    }
-
-    /// 气泡底：圆角矩形 + 独立的尾巴形状，**两者填同一种样式**。
-    ///
-    /// ⚠️ 不要把尾巴并进圆角矩形的同一条 `Path`：两个 subpath 的缠绕方向相反时，
-    /// 非零填充规则会让重叠区互相抵消，在气泡角上挖出一个白色三角缺口（已踩过）。
-    /// 拆成两个 Shape 各自填充，重叠处只是画两遍，不会抵消。
-    @ViewBuilder
-    private var bubbleSurface: some View {
-        ZStack(alignment: isOutgoing ? .bottomTrailing : .bottomLeading) {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(bubbleBackground)
-
-            // 仅组内末条带尾巴，与 iMessage 一致
-            if item.isGroupEnd {
-                BubbleTail(isOutgoing: isOutgoing)
-                    .fill(bubbleBackground)
-                    .frame(width: 9, height: 16)
-                    .offset(x: isOutgoing ? 5 : -5)
-            }
-        }
     }
 
     /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。
@@ -101,37 +81,86 @@ struct MessageBubble: View {
     }
 }
 
-/// 气泡尾巴。只画伸出气泡主体的那一小块，不含主体本身。
-struct BubbleTail: Shape {
+/// 消息气泡形状：**圆角与尾巴是同一条连续路径**。
+///
+/// ⚠️ 不要再拆成「圆角矩形 + 独立尾巴」去拼：
+/// 那样要么两个 subpath 缠绕方向相反、重叠区互相抵消挖出白洞，
+/// 要么左右两套坐标写反方向 —— 两个坑都实际踩过（见 git 历史）。
+/// 单一连续路径没有这两种失败模式。
+///
+/// 几何取自广泛验证过的 Messages 复刻实现：
+/// https://gist.github.com/navsing/21373a82146747e06eef87b5645d8663
+/// 气泡主体在尾巴侧内缩 5pt，尾尖伸出到 -1 / width+1，
+/// 因此使用方需在尾巴一侧多留约 5pt 内边距。
+struct MessageBubbleShape: Shape {
 
     let isOutgoing: Bool
+    let hasTail: Bool
 
     func path(in rect: CGRect) -> Path {
-        Path { path in
-            if isOutgoing {
-                // 自左上起，向右下兜一个弧，再收回左下
-                path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-                path.addQuadCurve(
-                    to: CGPoint(x: rect.maxX, y: rect.maxY),
-                    control: CGPoint(x: rect.minX, y: rect.maxY * 0.72)
-                )
-                path.addQuadCurve(
-                    to: CGPoint(x: rect.minX, y: rect.maxY),
-                    control: CGPoint(x: rect.midX, y: rect.maxY)
-                )
-            } else {
-                path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-                path.addQuadCurve(
-                    to: CGPoint(x: rect.minX, y: rect.maxY),
-                    control: CGPoint(x: rect.maxX, y: rect.maxY * 0.72)
-                )
-                path.addQuadCurve(
-                    to: CGPoint(x: rect.maxX, y: rect.maxY),
-                    control: CGPoint(x: rect.midX, y: rect.maxY)
-                )
-            }
-            path.closeSubpath()
+        guard hasTail else {
+            // 组内非末条：纯圆角，无尾
+            return Path(roundedRect: rect.insetBy(dx: 2.5, dy: 0), cornerRadius: 17, style: .continuous)
         }
+
+        let width = rect.width
+        let height = rect.height
+        let bezier = UIBezierPath()
+
+        if isOutgoing {
+            bezier.move(to: CGPoint(x: width - 20, y: height))
+            bezier.addLine(to: CGPoint(x: 15, y: height))
+            bezier.addCurve(to: CGPoint(x: 0, y: height - 15),
+                            controlPoint1: CGPoint(x: 8, y: height),
+                            controlPoint2: CGPoint(x: 0, y: height - 8))
+            bezier.addLine(to: CGPoint(x: 0, y: 15))
+            bezier.addCurve(to: CGPoint(x: 15, y: 0),
+                            controlPoint1: CGPoint(x: 0, y: 8),
+                            controlPoint2: CGPoint(x: 8, y: 0))
+            bezier.addLine(to: CGPoint(x: width - 20, y: 0))
+            bezier.addCurve(to: CGPoint(x: width - 5, y: 15),
+                            controlPoint1: CGPoint(x: width - 12, y: 0),
+                            controlPoint2: CGPoint(x: width - 5, y: 8))
+            bezier.addLine(to: CGPoint(x: width - 5, y: height - 12))
+            bezier.addCurve(to: CGPoint(x: width, y: height),
+                            controlPoint1: CGPoint(x: width - 5, y: height - 1),
+                            controlPoint2: CGPoint(x: width, y: height))
+            bezier.addLine(to: CGPoint(x: width + 1, y: height))
+            bezier.addCurve(to: CGPoint(x: width - 12, y: height - 4),
+                            controlPoint1: CGPoint(x: width - 4, y: height + 1),
+                            controlPoint2: CGPoint(x: width - 8, y: height - 1))
+            bezier.addCurve(to: CGPoint(x: width - 20, y: height),
+                            controlPoint1: CGPoint(x: width - 15, y: height),
+                            controlPoint2: CGPoint(x: width - 20, y: height))
+        } else {
+            bezier.move(to: CGPoint(x: 20, y: height))
+            bezier.addLine(to: CGPoint(x: width - 15, y: height))
+            bezier.addCurve(to: CGPoint(x: width, y: height - 15),
+                            controlPoint1: CGPoint(x: width - 8, y: height),
+                            controlPoint2: CGPoint(x: width, y: height - 8))
+            bezier.addLine(to: CGPoint(x: width, y: 15))
+            bezier.addCurve(to: CGPoint(x: width - 15, y: 0),
+                            controlPoint1: CGPoint(x: width, y: 8),
+                            controlPoint2: CGPoint(x: width - 8, y: 0))
+            bezier.addLine(to: CGPoint(x: 20, y: 0))
+            bezier.addCurve(to: CGPoint(x: 5, y: 15),
+                            controlPoint1: CGPoint(x: 12, y: 0),
+                            controlPoint2: CGPoint(x: 5, y: 8))
+            bezier.addLine(to: CGPoint(x: 5, y: height - 10))
+            bezier.addCurve(to: CGPoint(x: 0, y: height),
+                            controlPoint1: CGPoint(x: 5, y: height - 1),
+                            controlPoint2: CGPoint(x: 0, y: height))
+            bezier.addLine(to: CGPoint(x: -1, y: height))
+            bezier.addCurve(to: CGPoint(x: 12, y: height - 4),
+                            controlPoint1: CGPoint(x: 4, y: height + 1),
+                            controlPoint2: CGPoint(x: 8, y: height - 1))
+            bezier.addCurve(to: CGPoint(x: 20, y: height),
+                            controlPoint1: CGPoint(x: 15, y: height),
+                            controlPoint2: CGPoint(x: 20, y: height))
+        }
+
+        bezier.close()
+        return Path(bezier.cgPath)
     }
 }
 
