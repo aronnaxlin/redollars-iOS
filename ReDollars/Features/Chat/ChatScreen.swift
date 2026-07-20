@@ -19,29 +19,30 @@ struct ChatScreen: View {
     private var items: [MessageGrouping.Item] { store.displayItems }
 
     var body: some View {
-        messageList
-            .safeAreaInset(edge: .top, spacing: 0) { header }
-            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+        // ⚠️ 标题走**系统导航栏**，不要手搓 safeAreaInset。
+        // skill 明确：「Standard SwiftUI bars adopt Liquid Glass automatically
+        // when built with the current SDK」—— 系统栏自带滚动边缘柔化、安全区处理、
+        // 以及 iOS 26 的玻璃材质。手搓等于重造这些，而且做不对
+        //（实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
+        NavigationStack {
+            messageList
+                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                .navigationTitle("Dollars")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) { titleBlock }
+                }
+        }
     }
 
-    // MARK: - 标题（浮动药丸）
-
-    private var header: some View {
-        VStack(spacing: 3) {
+    /// 标题 + 在线人数副标题。放进导航栏的 principal 位，
+    /// 由系统负责材质与滚动边缘表现。
+    private var titleBlock: some View {
+        VStack(spacing: 1) {
             Text("Dollars")
                 .font(.system(size: 16, weight: .semibold))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                // 用系统材质而非手写「白底 + 阴影」——
-                // 语义样式才能跟随系统演进（iOS 26 的 Liquid Glass 会自动接管材质表现）
-                .background(.regularMaterial, in: .capsule)
-
             subtitle
         }
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
     }
 
     @ViewBuilder
@@ -105,58 +106,57 @@ struct ChatScreen: View {
     // MARK: - 输入栏（浮动）
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            // 独立圆钮。
-            // ⚠️ 用 `.fill` 语义层级而非 `.regularMaterial`：材质叠在同为材质的工具条上
-            // 亮度接近会糊成一片（实测胶囊直接消失）。`.fill.*` 同样是语义样式，
-            // 自动适配深浅色与后续的 Liquid Glass，但能提供必要对比。
-            // `.buttonStyle(.plain)` 是必须的，否则 Button 会给图标染上 tint 变蓝。
-            Button {
-                // TODO: 附件（相册 / 拍照 / 文件），Phase 2
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
-                    .background(.fill.tertiary, in: .circle)
-            }
-            .buttonStyle(.plain)
-
-            HStack(alignment: .bottom, spacing: 4) {
-                TextField("消息", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...5)
-                    .padding(.vertical, 8)
-
-                // 动作图标在胶囊**内部**右侧：无文字时是麦克风，有文字时变发送
-                if hasDraft {
-                    Button {
-                        // TODO: 发送闭环 —— pending_message 登记 → JS 桥发帖 → tempId 回填
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 27))
-                            .foregroundStyle(.white, .tint)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 1)
-                    .transition(.scale.combined(with: .opacity))
-                } else {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 17))
+        FloatingGroup(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                // 胶囊**外**的独立圆钮。
+                // `.buttonStyle(.plain)` 必须有，否则 Button 会给图标染上 tint 变蓝。
+                Button {
+                    // TODO: 附件（相册 / 拍照 / 文件），Phase 2
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .padding(.trailing, 8)
-                        .padding(.bottom, 9)
+                        .frame(width: 36, height: 36)
+                        .floatingSurface(in: .circle, interactive: true)
                 }
+                .buttonStyle(.plain)
+
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField("消息", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .lineLimit(1...5)
+                        .padding(.vertical, 8)
+
+                    // 动作图标在胶囊**内部**右侧：空文本时波形，有文本时切换为发送
+                    if hasDraft {
+                        Button {
+                            // TODO: 发送闭环 —— pending_message 登记 → JS 桥发帖 → tempId 回填
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 27))
+                                .foregroundStyle(.white, .tint)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 1)
+                        .transition(.scale.combined(with: .opacity))
+                    } else {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.secondary)
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 9)
+                    }
+                }
+                .padding(.leading, 15)
+                .padding(.trailing, 5)
+                .floatingSurface(in: .capsule)
+                .animation(.snappy(duration: 0.2), value: hasDraft)
             }
-            .padding(.leading, 15)
-            .padding(.trailing, 5)
-            .background(.fill.tertiary, in: .capsule)
-            .animation(.snappy(duration: 0.2), value: hasDraft)
         }
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 6)
-        .background(.ultraThinMaterial)
+        // ⚠️ 同样**不加容器背景** —— 输入栏是浮动控件，不是挡板
     }
 
     private var hasDraft: Bool {
