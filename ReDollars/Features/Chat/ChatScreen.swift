@@ -59,11 +59,18 @@ struct ChatScreen: View {
                     Text(expandedDetail)
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                        // ⚠️ 不要用 .move(edge:) —— 人数文字在 "Dollars" 右侧，
+                        // 位移式转场会让它在收起时横穿标题，造成文字重叠。
+                        // .blurReplace 原地虚化替换，不产生位移，天然不会撞到兄弟视图。
+                        .transition(.blurReplace)
+                        // 固定内在尺寸，避免收缩过程中被挤压换行
+                        .fixedSize()
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
+            // 裁剪兜底：容器宽度变化期间，内容不外溢出胶囊轮廓
+            .clipShape(.capsule)
             .floatingSurface(in: .capsule, interactive: true)
         }
         .buttonStyle(.plain)
