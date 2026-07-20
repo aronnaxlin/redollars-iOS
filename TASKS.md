@@ -357,11 +357,16 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 
 **完成标准**：能装到手机上，看到实时消息，能发出消息。
 
-- [ ] 正式工程骨架（`IOS_APP_SPEC.md` §3 目录结构）
-- [ ] SwiftLint 接入
-- [ ] DTO 层 + `FlexInt64`（注意 §4.2 三处实测校正：裸数组、`status` 字段判定、`db_id`）
-- [ ] `RestClient`（actor）：messages 分页 / status / confirm
-- [ ] `DollarsSocket`（actor + AsyncStream）：identify、心跳、重连、帧解码
+**UI 基调**：对齐 iMessage（蓝图 §2.3，2026-07-20 确定）。取舍时优先 iMessage 做法。
+
+- [x] 正式工程骨架（`IOS_APP_SPEC.md` §3 目录结构）—— `ReDollars/`，xcodegen，Swift 6 complete concurrency
+- [x] SwiftLint 接入 —— `.swiftlint.yml` + preBuildScript（未装时降级为 warning，不阻断构建）
+- [x] DTO 层 + `FlexInt64` —— **必填字段用非可选类型**，schema 不匹配立刻抛错
+- [x] `RestClient`（actor）：messages 分页 / context / auth。confirm 待发送闭环时补
+- [x] `DollarsSocket`（actor + AsyncStream）：identify、心跳、重连、帧解码
+- [x] 测试：22 个单元测试全过（FlexInt64 形态、DTO 解码、WS 帧、消息分组）
+- [x] iMessage 式排版：`MessageGrouping`（分组 + 时间分隔条）+ `MessageBubble`（气泡尾巴）
+- [x] 真机验证：构建、安装、运行于 iOS 27，零崩溃
 - [ ] `MessageRepository`：WS 流 + REST 分页 + 补洞合并（对标 Android 628 行，语义照抄）
 - [ ] SwiftData 消息缓存 + 冷启动加载
 - [ ] 消息列表 UI（头像/昵称/时间/颜色），BBCode **纯文本子集**

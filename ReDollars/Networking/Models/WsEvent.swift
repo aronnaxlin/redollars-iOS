@@ -1,0 +1,121 @@
+import Foundation
+
+/// 服务端 → 客户端的 WS 帧。
+///
+/// 权威清单见后端 `http/openapi.ts` 的 `x-realtime` 段；
+/// 帧形状经 Phase 0 实测（`SPIKE.md` §3）。
+enum WsEvent: Sendable {
+    case newMessages([MessageDTO])
+    case onlineCount(Int)
+    case typingStart(TypingUser)
+    case typingStop(TypingUser)
+    case pong
+    /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
+    case unhandled(type: String, raw: String)
+
+    struct TypingUser: Sendable, Hashable {
+        let uid: String?
+        let nickname: String?
+        /// ⚠️ typing 帧里的头像是**绝对 URL**，而消息里是相对路径 ——
+        /// 统一走 `AppConfig.avatarURL(_:)` 归一化
+        let avatar: String?
+    }
+}
+
+/// 帧解码器。只认信封的 `type`，再按类型解各自 payload。
+enum WsEventDecoder {
+
+    private struct Envelope: Decodable {
+        let type: String
+    }
+
+    /// ⚠️ `new_messages` 的消息数组挂在 **`payload`** 键下 ——
+    /// 不是裸数组，也不是 `messages`（`SPIKE.md` §3 实测）。
+    private struct NewMessagesFrame: Decodable {
+        let payload: [MessageDTO]
+    }
+
+    private struct OnlineCountFrame: Decodable {
+        let count: Int
+    }
+
+    private struct TypingFrame: Decodable {
+        struct User: Decodable {
+            let uid: String?
+            let nickname: String?
+            let avatar: String?
+        }
+        let user: User?
+    }
+
+    static func decode(_ text: String) throws -> WsEvent {
+        let data = Data(text.utf8)
+        let decoder = JSONDecoder()
+        let type = try decoder.decode(Envelope.self, from: data).type
+
+        switch type {
+        case "new_messages":
+            let frame = try decoder.decode(NewMessagesFrame.self, from: data)
+            return .newMessages(frame.payload)
+
+        case "online_count_update":
+            let frame = try decoder.decode(OnlineCountFrame.self, from: data)
+            return .onlineCount(frame.count)
+
+        case "typing_start", "typing_stop":
+            let frame = try? decoder.decode(TypingFrame.self, from: data)
+            let user = WsEvent.TypingUser(
+                uid: frame?.user?.uid,
+                nickname: frame?.user?.nickname,
+                avatar: frame?.user?.avatar
+            )
+            return type == "typing_start" ? .typingStart(user) : .typingStop(user)
+
+        case "pong":
+            return .pong
+
+        default:
+            return .unhandled(type: type, raw: text)
+        }
+    }
+}
+
+/// 客户端 → 服务端的 WS 帧。
+enum WsCommand: Sendable {
+    /// ⚠️ **必须带 uid**。后端按 uid + 内容哈希登记 pending_message，
+    /// 不带 uid 时 tempId 永不回传，闭环静默失败（`SPIKE.md` §2 坑 4）。
+    case identify(uid: String)
+    case ping
+    /// 发送前登记乐观气泡。**必须先于发帖**，后端窗口 10 秒。
+    case pendingMessage(tempID: String, content: String)
+    case presence(open: Bool)
+    case typingStart
+    case typingStop
+
+    var json: String {
+        switch self {
+        case .identify(let uid):
+            return Self.encode(["type": "identify", "uid": uid])
+        case .ping:
+            return #"{"type":"ping"}"#
+        case .pendingMessage(let tempID, let content):
+            return Self.encode(["type": "pending_message", "tempId": tempID, "content": content])
+        case .presence(let open):
+            return #"{"type":"presence","open":\#(open)}"#
+        case .typingStart:
+            return #"{"type":"typing_start"}"#
+        case .typingStop:
+            return #"{"type":"typing_stop"}"#
+        }
+    }
+
+    private static func encode(_ dict: [String: String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return json
+    }
+}
+
+// 注：`ack` 帧在后端是空实现（`case 'ack': break;`），Android 发的 ackId 无人读取 —— iOS 不实现。
