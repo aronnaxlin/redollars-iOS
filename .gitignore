@@ -1,2 +1,13 @@
 # Reference repos (bare clones + worktree checkouts)
 refs/
+
+# xcodegen 生成物 —— 事实源是 project.yml，工程文件按需重新生成
+*.xcodeproj/
+*.xcworkspace/
+
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+.DS_Store

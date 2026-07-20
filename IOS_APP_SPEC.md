@@ -152,6 +152,11 @@ enum AppConfig {
 
 ### 4.2 REST（Android 实际使用的子集，全部在 `/api/v1` 下）
 
+> ⚠️ **消息正文字段名是 `message`，不是 `content`**（REST 与 WS 一致，`SPIKE.md` §3）。
+> DTO 的必填字段**不要写成可选类型** —— 字段名不匹配时 Codable 会静默解成 nil，
+> 解码"成功"但内容全空（已踩过）。
+
+
 | 端点 | 用途 |
 |---|---|
 | `GET /messages?limit=` / `?before_id=` / `?since_db_id=` | 最近消息 / 历史回溯 / 补洞 |
@@ -211,7 +216,7 @@ DTO 全集直接照 `refs/android/.../net/Models.kt` 翻译（MessageDto、React
 
 `ack` 帧在后端是空实现（`case 'ack': break;`），Android 发的 `ackId` 无人读取 —— **iOS 不实现**。
 
-**服务端 → 客户端**：`new_messages`（消息数组）、`notification`（扁平格式）、`message_edit`、`message_delete`、`reaction_add` / `reaction_remove`、`read_state_update`、`presence_result`、`presence_update`、`typing_start` / `typing_stop`、`online_count_update`、`pong`。（权威清单：openapi 的 `x-realtime` 段。）
+**服务端 → 客户端**：`new_messages`（⚠️ 消息数组挂在 **`payload`** 键下，且 `tempId` 挂在**消息对象内**而非帧级，见 `SPIKE.md` §3）、`notification`（扁平格式）、`message_edit`、`message_delete`、`reaction_add` / `reaction_remove`、`read_state_update`、`presence_result`、`presence_update`、`typing_start` / `typing_stop`、`online_count_update`、`pong`。（权威清单：openapi 的 `x-realtime` 段。）
 
 实测注意：`online_count_update` 频率约 0.7 帧/秒，**在线人数的 UI 更新必须节流**（建议 1s debounce），否则拖累列表渲染。`typing_*` 帧携带 `user` 对象且其中头像是绝对 URL，而消息里的 `avatar` 是相对路径 —— 统一走 `avatarUrl()` 归一化。
 
@@ -227,6 +232,7 @@ DTO 全集直接照 `refs/android/.../net/Models.kt` 翻译（MessageDto、React
       body: "message=<urlencoded>", headers: X-Requested-With: XMLHttpRequest)
  → JS 桥回调 ok=true / head={"status":"ok"}
  → 收到带 **tempId** 的 new_messages 帧 → 直接替换乐观气泡（无需轮询）
+      ⚠️ 实测闭环耗时 0.55s；**`identify` 必须带 uid**，否则后端按 uid+内容哈希登记的 pending 匹配不上，闭环静默失败
  → 兜底：10s 窗口过期或 WS 断开 → 轮询 POST /api/v1/messages/confirm (uid + message)
  → 失败：气泡标记 failed，提供重试
 ```
@@ -236,7 +242,9 @@ DTO 全集直接照 `refs/android/.../net/Models.kt` 翻译（MessageDto、React
 WKWebView 侧必备件：
 - `WKUserContentController` + `WKScriptMessageHandler` 作为 `AndroidPost` 桥的等价物（命名 `iosPost`）。
 - `window.opener` shim（`WKUserScript`，documentStart 注入）承接 rymk-auth callback 的 postMessage。
-- 登录后从页面提取 `CHOBITS_UID`（cookie 或全局 JS 变量）；landing 页无 formhash 时导航一次 `/dollars`（虽然发帖实测不需要 formhash，但提取 uid 的兜底路径保留）。
+- 登录后从**首页 `bgm.tv/`** 的全局 JS 变量提取 `CHOBITS_UID`。
+  ⚠️ **实测更正（`SPIKE.md` §1）**：`/dollars` 是极简壳页面（整页仅 1 个 `<script>`），**取不到** `CHOBITS_UID` —— 原文写的兜底路径与实测相反。
+  ⚠️ 冷启动后 uid 必然为空（来自页面 JS），**须持久化到 Keychain/UserDefaults**，不要每次现取。
 - WebView 可以常驻不可见（0 高度置于视图树内），保持 cookie 会话活着供发帖使用。
 
 ---
