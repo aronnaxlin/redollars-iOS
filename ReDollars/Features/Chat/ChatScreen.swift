@@ -19,6 +19,7 @@ struct ChatScreen: View {
     @State private var isTitleExpanded = false
     @State private var isShowingLogin = false
     @State private var isShowingSettings = false
+    @State private var isSending = false
 
     /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
     private var items: [MessageGrouping.Item] { store.displayItems }
@@ -155,7 +156,10 @@ struct ChatScreen: View {
                             .id(item.id)
                     }
                 }
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                // 静止时末条消息与输入栏之间留出呼吸间距。
+                // 这是**内容内边距**，不影响滚动行为 —— 上滑时消息照常滚到输入栏下方。
+                .padding(.bottom, 20)
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: store.messages.count) {
@@ -205,26 +209,19 @@ struct ChatScreen: View {
                         .textFieldStyle(.plain)
                         .lineLimit(1...5)
                         .padding(.vertical, 8)
+                        .disabled(isSending)
 
-                    // 动作图标在胶囊**内部**右侧：空文本时波形，有文本时切换为发送
-                    if hasDraft {
-                        Button {
-                            // TODO: 发送闭环 —— pending_message 登记 → JS 桥发帖 → tempId 回填
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 27))
-                                .foregroundStyle(.white, .tint)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 1)
-                        .transition(.scale.combined(with: .opacity))
-                    } else {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 17))
-                            .foregroundStyle(.secondary)
-                            .padding(.trailing, 8)
-                            .padding(.bottom, 9)
-                    }
+                    // ⚠️ 固定尺寸的**稳定插槽**：只切换内容，不改变 HStack 的子视图结构。
+                    // 早期直接用 `if hasDraft { Button } else { Image }` 会让兄弟结构变化，
+                    // TextField 被重新识别，导致清空 draft 的绑定更新被丢掉
+                    //（表现为：消息已发出，但文本仍留在输入框）。
+                    //
+                    // 固定高度也是垂直居中的前提：单行时文本中心在距底 19pt，
+                    // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
+                    actionSlot
+                        .frame(width: 30, height: 30)
+                        .padding(.trailing, 3)
+                        .padding(.bottom, 4)
                 }
                 .padding(.leading, 15)
                 .padding(.trailing, 5)
@@ -236,6 +233,34 @@ struct ChatScreen: View {
         .padding(.top, 6)
         .padding(.bottom, 6)
         // ⚠️ 同样**不加容器背景** —— 输入栏是浮动控件，不是挡板
+    }
+
+    /// 右侧动作图标：空文本时波形，有文本时发送。
+    @ViewBuilder
+    private var actionSlot: some View {
+        if hasDraft {
+            Button {
+                let text = draft
+                draft = ""
+                Task {
+                    isSending = true
+                    await store.send(text)
+                    isSending = false
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.white, .tint)
+            }
+            .buttonStyle(.plain)
+            .disabled(isSending)
+            .transition(.scale.combined(with: .opacity))
+        } else {
+            Image(systemName: "waveform")
+                .font(.system(size: 18))
+                .foregroundStyle(.secondary)
+                .transition(.scale.combined(with: .opacity))
+        }
     }
 
     private var hasDraft: Bool {

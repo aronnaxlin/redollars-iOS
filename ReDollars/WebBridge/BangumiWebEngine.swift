@@ -26,11 +26,22 @@ final class BangumiWebEngine: NSObject {
     @ObservationIgnored
     var onNavigationFinished: ((URL?) -> Void)?
 
+    /// 发帖结果由 JS 桥异步送回，用 continuation 接住
+    @ObservationIgnored
+    private var postContinuation: CheckedContinuation<PostResult, Never>?
+
+    struct PostResult: Sendable {
+        let ok: Bool
+        let httpStatus: Int
+        let bodyHead: String
+    }
+
     override init() {
         let config = WKWebViewConfiguration()
         // default data store 是持久化的 —— 会话跨 App 重启存活依赖它（Phase 0 已验证）
         config.websiteDataStore = .default()
-        config.userContentController = WKUserContentController()
+        let controller = WKUserContentController()
+        config.userContentController = controller
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         self.webView = WKWebView(frame: .zero, configuration: config)
@@ -46,6 +57,53 @@ final class BangumiWebEngine: NSObject {
         webView.scrollView.canCancelContentTouches = true
 
         webView.navigationDelegate = self
+        controller.add(self, name: PostBridge.handlerName)
+    }
+
+    // MARK: - 发帖
+
+    /// 在 WebView 内以同源 fetch 发帖。
+    ///
+    /// 前置：WebView 必须停在 **bgm.tv 域**下（同源只看域，不看路径）。
+    /// 调用方负责保证，见 `ensureOnBangumiOrigin()`。
+    func postToDollars(_ message: String) async -> PostResult {
+        await withCheckedContinuation { continuation in
+            postContinuation = continuation
+
+            // ⚠️ 这里的错误回调**不代表发帖失败** —— async IIFE 返回 Promise，
+            // WebKit 序列化不了，会立即回一个 "unsupported type" 错误。
+            // 早期版本在此分支 resume(ok:false)，导致界面报失败而消息其实已发出
+            // （假阴性，用户会重试并发出重复消息）。结果唯一来源是 JS 桥回调。
+            webView.evaluateJavaScript(PostBridge.script(message: message)) { [weak self] _, error in
+                if let error {
+                    self?.logger.debug("evaluateJavaScript 回调错误（async IIFE 属预期）：\(error.localizedDescription, privacy: .public)")
+                }
+            }
+
+            // 兜底超时：JS 桥若始终不回（页面不在 bgm.tv 域、脚本被拦等），避免永久挂起
+            Task { [weak self] in
+                try? await Task.sleep(for: AppConfig.postBridgeTimeout)
+                guard let self, let pending = self.postContinuation else { return }
+                self.postContinuation = nil
+                self.logger.error("JS 桥超时未回调")
+                pending.resume(returning: PostResult(ok: false, httpStatus: -1, bodyHead: "JS 桥超时"))
+            }
+        }
+    }
+
+    /// 确保 WebView 停在 bgm.tv 域下，否则同源 fetch 会失败。
+    func ensureOnBangumiOrigin() async {
+        if let host = currentURL?.host(), host.contains("bgm.tv") { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            onNavigationFinished = { [weak self] _ in
+                guard !resumed else { return }
+                resumed = true
+                self?.onNavigationFinished = nil
+                cont.resume()
+            }
+            load("/dollars")
+        }
     }
 
     // MARK: - 导航
@@ -158,5 +216,30 @@ extension BangumiWebEngine: WKNavigationDelegate {
     ) {
         isLoading = false
         logger.error("导航失败(provisional)：\(error.localizedDescription, privacy: .public)")
+    }
+}
+
+// MARK: - WKScriptMessageHandler（发帖 JS 桥）
+
+extension BangumiWebEngine: WKScriptMessageHandler {
+
+    // WKScriptMessageHandler 本身是 MainActor 隔离的（`message.body` 是 MainActor 属性），
+    // 不能标 nonisolated。
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let dict = message.body as? [String: Any],
+              dict["kind"] as? String == "postResult" else { return }
+
+        let status = (dict["status"] as? NSNumber)?.intValue ?? -1
+        let body = dict["body"] as? String ?? ""
+        let ok = PostBridge.isSuccess(status: status, body: body)
+
+        logger.info("发帖结果 HTTP \(status) ok=\(ok)")
+
+        guard let pending = postContinuation else { return }
+        postContinuation = nil
+        pending.resume(returning: PostResult(ok: ok, httpStatus: status, bodyHead: body))
     }
 }

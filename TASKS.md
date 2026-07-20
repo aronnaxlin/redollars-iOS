@@ -413,6 +413,40 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 
 ## Phase 2 — 富媒体渲染
 
+### 前置：rymk-auth JWT 授权（2026-07-20 调研完成，未实现）
+
+本项目有**两套独立认证**，Phase 1 只做了第一套：
+
+| | 用途 | 状态 |
+|---|---|---|
+| Bangumi 会话（cookie） | WebView 同源发帖 | ✅ Phase 1 已做 |
+| **rymk-auth JWT** | 后端鉴权接口 + `up.ry.mk` 上传 | ❌ 未做 |
+
+安卓版登录后弹出的「授权一个 Bangumi app」界面即此流程的中间环节。
+
+**流程**（读自 `refs/android` 的 `Config.kt` 与 `ChatViewModel.kt`）：
+
+1. WebView 打开
+   `https://auth.ry.mk/api/auth/bangumi/start?mode=popup&client=re-dollars&origin=https://bgm.tv&state=<nonce>`
+2. auth.ry.mk 重定向至 **Bangumi OAuth 授权页**（用户看到的授权界面）
+3. 用户授权后，callback 页通过 **`window.opener.postMessage`** 回传签名 JWT
+4. WebView 需注入 **`window.opener` shim** 接住（真 WebView 无 opener）
+5. 拿到 JWT 后**必须把 WebView 导航回 bgm.tv**，否则同源发帖失效
+
+**该 JWT 的用途**：reactions、编辑/删除消息、已读状态、push register、图片上传。
+它同时被后端和 `up.ry.mk` 接受，而旧的不透明 `dollars_auth` token 上传服务器不认。
+
+⚠️ **在途保护（安卓源码注释指出的坑）**：OAuth 重定向链会经过仍暴露
+`CHOBITS_UID` 的 bgm.tv 页面（`/oauth/authorize`），**会二次触发登录检测** →
+重新 mint nonce → 回来的 JWT 因 state 不匹配被拒。必须判断「同一 uid 已有请求在途则忽略」。
+
+- [ ] `Auth/RymkAuth.swift`：start URL 构造、nonce 校验、JWT 存 Keychain
+- [ ] `WebBridge` 注入 `window.opener` shim 接 postMessage
+- [ ] 流程结束后导航回 bgm.tv
+- [ ] 在途保护（同 uid 重复触发时忽略）
+
+
+
 - [ ] BBCode 解析层（纯函数 + golden test）
 - [ ] 行内渲染：样式、链接、`[user]` 提及、smilies
 - [ ] 块级渲染：`[img]`、`[video]`、`[audio]`、`[code]`、`[quote]`

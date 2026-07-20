@@ -11,6 +11,7 @@ struct ReDollarsApp: App {
         WindowGroup {
             ChatScreen(store: store, session: session)
                 .task {
+                    store.attach(engine: session.engine)
                     await session.restore()
                     // uid 决定气泡左右对齐，也决定 WS 的 identify 能否匹配 pending_message
                     await store.applySignedInUID(session.state.uid)
