@@ -5,9 +5,12 @@
 
 **状态图例**：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞 · `[-]` 已放弃/不做
 
-**最后更新**：2026-07-20 · **当前阶段**：Phase 0 Spike — **S1/S2/S3 三条主路径全部通过** ✅
+**最后更新**：2026-07-20 · **当前阶段**：**Phase 1 完成** ✅ —— 下一步 Phase 2（前置：rymk-auth 授权）
 
-> 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立，Phase 1 可以开工。
+> 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立。
+>
+> ✅ **Phase 1 完成标准已达成**：能装到手机上、看到实时消息、能发出消息。
+> 另含历史分页、断线补洞、本地缓存、发送兜底与重试。
 
 > ✅ **已在 iOS 27 Beta 真机复核通过**（登录 / 发帖 / 闭环全链路，零崩溃，tempId 回传 0.35s）。
 > 工具链不匹配仍在（Xcode 26.3 不支持 iOS 27），影响是**真机崩溃无符号化堆栈** —— 详见环境约束。
@@ -418,7 +421,13 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
       - [x] 失败气泡的重试 / 删除入口
 - [x] **历史消息分页**（上滑加载更多）—— 顶部哨兵进入可视区即用 `before_id` 翻页
 - [x] 断线重连后的 gap recovery —— `__reconnected` 事件触发 `since_db_id` 补洞
-- [ ] 测试：DTO 解码 fixture、REST URLProtocol stub、Repository 合并语义
+- [x] 测试：**55 个，8 个套件**
+      - DTO 解码 fixture（含缺必填字段应抛错、ISO 日期 `edited_at`、整批容错）
+      - REST 用 `StubURLProtocol` 打桩：裸数组、坏数据跳过、`auth/me` 看 `status`
+        而非 HTTP 码、confirm 命中/未命中、**分页游标 `before_id` vs `since_db_id` 不混用**
+      - Repository 合并语义：去重、同 id 后到者覆盖、翻页游标取最旧、到顶后不再请求、
+        **补洞游标取 `dbId` 而非 `id`**
+      - MessageStore：upsert 不产生重复行、`maxDbID` 取 dbId、payload 完整还原、limit 生效
 
 ## Phase 2 — 富媒体渲染
 
