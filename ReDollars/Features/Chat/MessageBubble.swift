@@ -10,8 +10,24 @@ struct MessageBubble: View {
 
     let item: MessageGrouping.Item
     let message: MessageDTO
+    /// 非 nil 表示这是尚未落地的乐观气泡
+    var outboxState: OutboxEntry.State?
+    var onRetry: ((String) -> Void)?
+    var onDiscard: ((String) -> Void)?
 
     private var isOutgoing: Bool { item.isOutgoing }
+
+    /// 发送中（尚未收到回传）—— 气泡降低不透明度，轻量提示，不用 spinner
+    private var isPendingDelivery: Bool {
+        switch outboxState {
+        case .sending, .awaitingEcho: true
+        default: false
+        }
+    }
+
+    private var failureReason: String? {
+        if case .failed(let reason) = outboxState { reason } else { nil }
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -30,6 +46,22 @@ struct MessageBubble: View {
                 }
 
                 bubble
+                    .opacity(isPendingDelivery ? 0.6 : 1)
+
+                if let reason = failureReason, let tempID = message.tempID {
+                    HStack(spacing: 8) {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                        Button("重试") { onRetry?(tempID) }
+                            .font(.caption2)
+                        Button("删除") { onDiscard?(tempID) }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                }
             }
 
             if !isOutgoing {

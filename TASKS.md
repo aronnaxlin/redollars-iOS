@@ -403,12 +403,21 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
       在气泡角上挖出一个白色三角缺口。
       **解法**：拆成两个独立 Shape（`RoundedRectangle` + `BubbleTail`）各自填充同一种样式，
       重叠处只是画两遍，不产生抵消。
-- [ ] `MessageRepository`：WS 流 + REST 分页 + 补洞合并（对标 Android 628 行，语义照抄）
-- [ ] SwiftData 消息缓存 + 冷启动加载
-- [ ] 消息列表 UI（头像/昵称/时间/颜色），BBCode **纯文本子集**
-- [ ] `BangumiWebView` + 发帖 JS 桥
-- [ ] rymk-auth JWT 登录流 + Keychain 存储
-- [ ] 发送闭环：乐观气泡 → `pending_message` → 发帖 → tempId 回填 → 失败重试
+- [x] `MessageRepository`（actor）：WS 流 + REST 分页 + 补洞合并的单一事实源
+- [x] SwiftData 消息缓存 + 冷启动加载 —— **存原始 JSON 而非逐字段建模**：
+      后端字段随时可能增减（`edited_at` 已吃过亏），逐字段会把每次协议漂移
+      变成一次 SwiftData 迁移；存 payload 则解码集中在 `MessageDTO` 一处
+- [x] 消息列表 UI（头像/昵称/时间/颜色）—— iMessage 式排版，对照真机截图校准
+- [x] `BangumiWebView` + 发帖 JS 桥
+- [-] rymk-auth JWT 登录流 + Keychain 存储 —— **移至 Phase 2 前置**（Phase 1 不需要：
+      读走匿名、发帖走 cookie 同源）
+- [x] 发送闭环：乐观气泡 → `pending_message` → 发帖 → tempId 回填
+      - [x] 兜底：10s 窗口过期走 `POST /messages/confirm`
+            ⚠️ 服务端**只回溯 20 秒**（`messagesApi.ts` 的 `cutoff = now - 20`），
+            且按 uid + 空白折叠后的正文精确匹配 —— 兜底必须在窗口一到就发起
+      - [x] 失败气泡的重试 / 删除入口
+- [x] **历史消息分页**（上滑加载更多）—— 顶部哨兵进入可视区即用 `before_id` 翻页
+- [x] 断线重连后的 gap recovery —— `__reconnected` 事件触发 `since_db_id` 补洞
 - [ ] 测试：DTO 解码 fixture、REST URLProtocol stub、Repository 合并语义
 
 ## Phase 2 — 富媒体渲染

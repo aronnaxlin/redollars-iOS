@@ -151,6 +151,13 @@ struct ChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    // 顶部哨兵：进入可视区即加载更早的历史
+                    if !store.hasReachedOldest {
+                        ProgressView()
+                            .padding(.vertical, 12)
+                            .onAppear { Task { await store.loadOlderIfNeeded() } }
+                    }
+
                     ForEach(items) { item in
                         row(for: item)
                             .id(item.id)
@@ -182,7 +189,13 @@ struct ChatScreen: View {
                 .padding(.vertical, 10)
 
         case .message(let message):
-            MessageBubble(item: item, message: message)
+            MessageBubble(
+                item: item,
+                message: message,
+                outboxState: message.tempID.flatMap { store.outbox[$0]?.state },
+                onRetry: { tempID in Task { await store.retry(tempID) } },
+                onDiscard: { tempID in store.discard(tempID) }
+            )
         }
     }
 

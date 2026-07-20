@@ -57,6 +57,38 @@ actor RestClient {
         try await getBareArray("messages/context/\(id.description)", query: [:])
     }
 
+    /// 发帖兜底确认。
+    ///
+    /// `pending_message` 的 tempId 回传是主路径；本端点是它失效时的补救
+    /// （WS 断开、10 秒窗口过期等）。
+    ///
+    /// ⚠️ **服务端只回溯 20 秒**（`messagesApi.ts`：`cutoff = now - 20`），
+    /// 且按 uid + **空白折叠后的正文**精确匹配。所以兜底必须在发送后很快发起，
+    /// 拖久了即使消息已入库也查不到。
+    ///
+    /// 返回 nil 表示未找到（不代表发送失败，可能只是超出回溯窗口）。
+    func confirmMessage(uid: Int64, message: String) async throws -> MessageDTO? {
+        struct ConfirmEnvelope: Decodable {
+            let status: Bool
+            let found: Bool
+            let message: MessageDTO?
+        }
+
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/confirm"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["uid": uid, "message": message])
+
+        let (data, response) = try await session.data(for: request)
+        try Self.ensureHTTPOK(response)
+        do {
+            let envelope = try decoder.decode(ConfirmEnvelope.self, from: data)
+            return envelope.found ? envelope.message : nil
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
     // MARK: - 认证
 
     /// ⚠️ **未认证时返回 HTTP 200 + `{"status":false}`，不是 401。**

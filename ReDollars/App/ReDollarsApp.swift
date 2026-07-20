@@ -1,11 +1,22 @@
+import SwiftData
 import SwiftUI
 
 @main
 struct ReDollarsApp: App {
 
     /// ⚠️ WS、仓库与会话都挂在 App 级，**不随任何视图生命周期销毁**（`SPIKE.md` §3 坑 6）。
-    @State private var store = ChatStore()
+    @State private var store: ChatStore
     @State private var session = BangumiSession()
+
+    private let container: ModelContainer?
+
+    init() {
+        // 缓存不可用时降级为纯网络模式，不阻断启动
+        let container = try? ModelContainer(for: CachedMessage.self)
+        self.container = container
+        let messageStore = container.map { MessageStore(modelContainer: $0) }
+        _store = State(initialValue: ChatStore(store: messageStore))
+    }
 
     var body: some Scene {
         WindowGroup {
