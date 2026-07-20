@@ -14,6 +14,8 @@ struct ChatScreen: View {
     @State private var draft = ""
     /// 用户上滑看历史时不强制拉回底部 —— iMessage 的行为
     @State private var isPinnedToBottom = true
+    /// 标题胶囊是否展开显示在线人数
+    @State private var isTitleExpanded = false
 
     /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
     private var items: [MessageGrouping.Item] { store.displayItems }
@@ -27,41 +29,63 @@ struct ChatScreen: View {
         NavigationStack {
             messageList
                 .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-                .navigationTitle("Dollars")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .principal) { titleBlock }
+                    ToolbarItem(placement: .principal) { titleCapsule }
                 }
         }
     }
 
-    /// 标题 + 在线人数副标题。放进导航栏的 principal 位，
-    /// 由系统负责材质与滚动边缘表现。
-    private var titleBlock: some View {
-        VStack(spacing: 1) {
-            Text("Dollars")
-                .font(.system(size: 16, weight: .semibold))
-            subtitle
+    /// 标题胶囊：常驻「指示灯 + Dollars」，点按展开显示在线人数。
+    ///
+    /// 放在导航栏的 principal 位 —— 系统栏负责滚动边缘柔化与安全区，
+    /// 胶囊本身用 `floatingSurface` 贴玻璃/材质。展开靠容器尺寸变化自然形变。
+    private var titleCapsule: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.28)) {
+                isTitleExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 7, height: 7)
+
+                Text("Dollars")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                if isTitleExpanded {
+                    Text(expandedDetail)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .transition(.opacity.combined(with: .move(edge: .leading)))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .floatingSurface(in: .capsule, interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 连接状态指示灯。颜色在此处承载语义（连通/连接中/失败），
+    /// 与「装饰性配色不写死」不冲突。
+    private var statusColor: Color {
+        switch store.connectionState {
+        case .live: .green
+        case .connecting: .orange
+        case .failed: .red
+        case .idle: .secondary
         }
     }
 
-    @ViewBuilder
-    private var subtitle: some View {
+    private var expandedDetail: String {
         switch store.connectionState {
-        case .live:
-            Text("\(store.onlineCount) 人在线")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        case .connecting:
-            Text("连接中…")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        case .failed:
-            Text("连接失败")
-                .font(.caption2)
-                .foregroundStyle(.orange)
-        case .idle:
-            Color.clear.frame(height: 13)
+        case .live: "\(store.onlineCount) 人在线"
+        case .connecting: "连接中…"
+        case .failed: "连接失败"
+        case .idle: "未连接"
         }
     }
 
