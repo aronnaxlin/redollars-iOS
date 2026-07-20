@@ -18,6 +18,7 @@ struct ChatScreen: View {
     /// 标题胶囊是否展开显示在线人数
     @State private var isTitleExpanded = false
     @State private var isShowingLogin = false
+    @State private var isShowingSettings = false
 
     /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
     private var items: [MessageGrouping.Item] { store.displayItems }
@@ -38,6 +39,9 @@ struct ChatScreen: View {
                 }
                 .sheet(isPresented: $isShowingLogin) {
                     LoginSheet(session: session)
+                }
+                .navigationDestination(isPresented: $isShowingSettings) {
+                    SettingsView(session: session)
                 }
         }
     }
@@ -113,31 +117,30 @@ struct ChatScreen: View {
 
     private var accountMenu: some View {
         Menu {
-            switch session.state {
-            case .signedIn(let uid):
-                Section("已登录") {
-                    Text("UID \(String(uid))")
-                }
-                Button("重新提取身份") {
-                    Task { await session.refreshAfterLogin() }
-                }
-                Button("退出登录", role: .destructive) {
+            Button {
+                isShowingSettings = true
+            } label: {
+                Label("设置", systemImage: "gearshape")
+            }
+
+            // 登录 / 退出互斥出现
+            if session.state.isSignedIn {
+                Button(role: .destructive) {
                     session.signOut()
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                 }
-            case .signedOut, .unknown:
+            } else {
                 Button {
                     isShowingLogin = true
                 } label: {
                     Label("登录 Bangumi", systemImage: "person.crop.circle.badge.plus")
                 }
-                Text("未登录时可以浏览，但不能发送消息")
             }
         } label: {
+            // ⚠️ 这里**不要**再加 floatingSurface —— 系统工具栏在 iOS 26 上
+            // 已经给 toolbar item 提供了玻璃背景，自己再叠一层会出现双层背景。
             Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 32, height: 32)
-                .floatingSurface(in: .circle, interactive: true)
         }
     }
 
