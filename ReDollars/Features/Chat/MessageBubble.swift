@@ -61,9 +61,29 @@ struct MessageBubble: View {
             .foregroundStyle(isOutgoing ? .white : .primary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(bubbleBackground)
-            .clipShape(BubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
+            .background { bubbleSurface }
             .textSelection(.enabled)
+    }
+
+    /// 气泡底：圆角矩形 + 独立的尾巴形状，**两者填同一种样式**。
+    ///
+    /// ⚠️ 不要把尾巴并进圆角矩形的同一条 `Path`：两个 subpath 的缠绕方向相反时，
+    /// 非零填充规则会让重叠区互相抵消，在气泡角上挖出一个白色三角缺口（已踩过）。
+    /// 拆成两个 Shape 各自填充，重叠处只是画两遍，不会抵消。
+    @ViewBuilder
+    private var bubbleSurface: some View {
+        ZStack(alignment: isOutgoing ? .bottomTrailing : .bottomLeading) {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(bubbleBackground)
+
+            // 仅组内末条带尾巴，与 iMessage 一致
+            if item.isGroupEnd {
+                BubbleTail(isOutgoing: isOutgoing)
+                    .fill(bubbleBackground)
+                    .frame(width: 9, height: 16)
+                    .offset(x: isOutgoing ? 5 : -5)
+            }
+        }
     }
 
     /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。
@@ -81,47 +101,37 @@ struct MessageBubble: View {
     }
 }
 
-/// 带尾巴的气泡形状。组内末条才有尾巴，与 iMessage 一致。
-struct BubbleShape: Shape {
+/// 气泡尾巴。只画伸出气泡主体的那一小块，不含主体本身。
+struct BubbleTail: Shape {
 
     let isOutgoing: Bool
-    let hasTail: Bool
-
-    private let radius: CGFloat = 17
-    private let tailSize: CGFloat = 6
 
     func path(in rect: CGRect) -> Path {
-        var path = Path(roundedRect: rect, cornerRadius: radius)
-        guard hasTail else { return path }
-
-        // 在贴边的下角补一个小三角，形成尾巴
-        let tail = Path { builder in
-            let baseY = rect.maxY
+        Path { path in
             if isOutgoing {
-                builder.move(to: CGPoint(x: rect.maxX - radius, y: baseY))
-                builder.addQuadCurve(
-                    to: CGPoint(x: rect.maxX + tailSize, y: baseY),
-                    control: CGPoint(x: rect.maxX, y: baseY)
+                // 自左上起，向右下兜一个弧，再收回左下
+                path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                path.addQuadCurve(
+                    to: CGPoint(x: rect.maxX, y: rect.maxY),
+                    control: CGPoint(x: rect.minX, y: rect.maxY * 0.72)
                 )
-                builder.addQuadCurve(
-                    to: CGPoint(x: rect.maxX - tailSize, y: baseY - tailSize * 1.6),
-                    control: CGPoint(x: rect.maxX - tailSize * 0.4, y: baseY - tailSize * 0.6)
+                path.addQuadCurve(
+                    to: CGPoint(x: rect.minX, y: rect.maxY),
+                    control: CGPoint(x: rect.midX, y: rect.maxY)
                 )
             } else {
-                builder.move(to: CGPoint(x: rect.minX + radius, y: baseY))
-                builder.addQuadCurve(
-                    to: CGPoint(x: rect.minX - tailSize, y: baseY),
-                    control: CGPoint(x: rect.minX, y: baseY)
+                path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+                path.addQuadCurve(
+                    to: CGPoint(x: rect.minX, y: rect.maxY),
+                    control: CGPoint(x: rect.maxX, y: rect.maxY * 0.72)
                 )
-                builder.addQuadCurve(
-                    to: CGPoint(x: rect.minX + tailSize, y: baseY - tailSize * 1.6),
-                    control: CGPoint(x: rect.minX + tailSize * 0.4, y: baseY - tailSize * 0.6)
+                path.addQuadCurve(
+                    to: CGPoint(x: rect.maxX, y: rect.maxY),
+                    control: CGPoint(x: rect.midX, y: rect.maxY)
                 )
             }
-            builder.closeSubpath()
+            path.closeSubpath()
         }
-        path.addPath(tail)
-        return path
     }
 }
 
