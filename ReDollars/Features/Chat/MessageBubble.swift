@@ -1,0 +1,212 @@
+import SwiftUI
+
+/// iMessage 式气泡（蓝图 §2.3）。
+///
+/// **与 Dollars 固有形态的冲突，当前的临时取舍**：
+/// Dollars 是公共群聊，每条消息带 `color`（每用户一色），而 iMessage 只有双色模型。
+/// 当前做法：**他人气泡统一灰底，把 `color` 用在昵称上**，保证可读性与 iMessage 观感；
+/// 彩色气泡方案留待 Phase 2 与富文本渲染一起评估。此决策记录在蓝图 §2.3。
+struct MessageBubble: View {
+
+    let item: MessageGrouping.Item
+    let message: MessageDTO
+    /// 非 nil 表示这是尚未落地的乐观气泡
+    var outboxState: OutboxEntry.State?
+    var onRetry: ((String) -> Void)?
+    var onDiscard: ((String) -> Void)?
+
+    private var isOutgoing: Bool { item.isOutgoing }
+
+    /// 发送中（尚未收到回传）—— 气泡降低不透明度，轻量提示，不用 spinner
+    private var isPendingDelivery: Bool {
+        switch outboxState {
+        case .sending, .awaitingEcho: true
+        default: false
+        }
+    }
+
+    private var failureReason: String? {
+        if case .failed(let reason) = outboxState { reason } else { nil }
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if isOutgoing {
+                Spacer(minLength: 60)
+            } else {
+                avatarSlot
+            }
+
+            VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 2) {
+                if item.isGroupStart, !isOutgoing {
+                    Text(message.nickname ?? "匿名")
+                        .font(.caption2)
+                        .foregroundStyle(nicknameColor)
+                        .padding(.leading, 4)
+                }
+
+                bubble
+                    .opacity(isPendingDelivery ? 0.6 : 1)
+
+                if let reason = failureReason, let tempID = message.tempID {
+                    HStack(spacing: 8) {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                        Button("重试") { onRetry?(tempID) }
+                            .font(.caption2)
+                        Button("删除") { onDiscard?(tempID) }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                }
+            }
+
+            if !isOutgoing {
+                Spacer(minLength: 60)
+            }
+        }
+        .padding(.horizontal, 12)
+        // 组间留白明显大于组内；组内也不要贴死，留一点呼吸感
+        .padding(.top, item.isGroupStart ? 8 : 3)
+    }
+
+    // MARK: - 组件
+
+    @ViewBuilder
+    private var avatarSlot: some View {
+        // ⚠️ 头像贴在**组内最后一条**旁边（底部对齐），这是 iMessage 的做法；
+        // 昵称则在组内第一条**上方**。两者位置不同，别搞反。
+        if item.isGroupEnd {
+            AvatarView(url: message.avatarURL)
+        } else {
+            Color.clear.frame(width: 30, height: 1)
+        }
+    }
+
+    private var bubble: some View {
+        // Phase 1 只渲染纯文本；BBCode 富文本管线是 Phase 2 的范围
+        Text(message.message)
+            .font(.body)
+            .foregroundStyle(isOutgoing ? .white : .primary)
+            .padding(.leading, isOutgoing ? 12 : 17)
+            .padding(.trailing, isOutgoing ? 17 : 12)
+            .padding(.vertical, 7)
+            .background(bubbleBackground, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
+            .textSelection(.enabled)
+    }
+
+    /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。
+    /// 这样深浅色、强调色、以及 iOS 26 的 Liquid Glass 都能自动适配。
+    private var bubbleBackground: some ShapeStyle {
+        isOutgoing ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary)
+    }
+
+    /// 昵称用发送者的专属色；解析失败退回次要色
+    private var nicknameColor: Color {
+        guard let hex = message.color, let parsed = Color(hex: hex) else {
+            return .secondary
+        }
+        return parsed
+    }
+}
+
+/// 消息气泡形状：**圆角与尾巴是同一条连续路径**。
+///
+/// ⚠️ 不要再拆成「圆角矩形 + 独立尾巴」去拼：
+/// 那样要么两个 subpath 缠绕方向相反、重叠区互相抵消挖出白洞，
+/// 要么左右两套坐标写反方向 —— 两个坑都实际踩过（见 git 历史）。
+/// 单一连续路径没有这两种失败模式。
+///
+/// 几何取自广泛验证过的 Messages 复刻实现：
+/// https://gist.github.com/navsing/21373a82146747e06eef87b5645d8663
+/// 气泡主体在尾巴侧内缩 5pt，尾尖伸出到 -1 / width+1，
+/// 因此使用方需在尾巴一侧多留约 5pt 内边距。
+struct MessageBubbleShape: Shape {
+
+    let isOutgoing: Bool
+    let hasTail: Bool
+
+    func path(in rect: CGRect) -> Path {
+        guard hasTail else {
+            // 组内非末条：纯圆角，无尾
+            return Path(roundedRect: rect.insetBy(dx: 2.5, dy: 0), cornerRadius: 17, style: .continuous)
+        }
+
+        let width = rect.width
+        let height = rect.height
+        let bezier = UIBezierPath()
+
+        if isOutgoing {
+            bezier.move(to: CGPoint(x: width - 20, y: height))
+            bezier.addLine(to: CGPoint(x: 15, y: height))
+            bezier.addCurve(to: CGPoint(x: 0, y: height - 15),
+                            controlPoint1: CGPoint(x: 8, y: height),
+                            controlPoint2: CGPoint(x: 0, y: height - 8))
+            bezier.addLine(to: CGPoint(x: 0, y: 15))
+            bezier.addCurve(to: CGPoint(x: 15, y: 0),
+                            controlPoint1: CGPoint(x: 0, y: 8),
+                            controlPoint2: CGPoint(x: 8, y: 0))
+            bezier.addLine(to: CGPoint(x: width - 20, y: 0))
+            bezier.addCurve(to: CGPoint(x: width - 5, y: 15),
+                            controlPoint1: CGPoint(x: width - 12, y: 0),
+                            controlPoint2: CGPoint(x: width - 5, y: 8))
+            bezier.addLine(to: CGPoint(x: width - 5, y: height - 12))
+            bezier.addCurve(to: CGPoint(x: width, y: height),
+                            controlPoint1: CGPoint(x: width - 5, y: height - 1),
+                            controlPoint2: CGPoint(x: width, y: height))
+            bezier.addLine(to: CGPoint(x: width + 1, y: height))
+            bezier.addCurve(to: CGPoint(x: width - 12, y: height - 4),
+                            controlPoint1: CGPoint(x: width - 4, y: height + 1),
+                            controlPoint2: CGPoint(x: width - 8, y: height - 1))
+            bezier.addCurve(to: CGPoint(x: width - 20, y: height),
+                            controlPoint1: CGPoint(x: width - 15, y: height),
+                            controlPoint2: CGPoint(x: width - 20, y: height))
+        } else {
+            bezier.move(to: CGPoint(x: 20, y: height))
+            bezier.addLine(to: CGPoint(x: width - 15, y: height))
+            bezier.addCurve(to: CGPoint(x: width, y: height - 15),
+                            controlPoint1: CGPoint(x: width - 8, y: height),
+                            controlPoint2: CGPoint(x: width, y: height - 8))
+            bezier.addLine(to: CGPoint(x: width, y: 15))
+            bezier.addCurve(to: CGPoint(x: width - 15, y: 0),
+                            controlPoint1: CGPoint(x: width, y: 8),
+                            controlPoint2: CGPoint(x: width - 8, y: 0))
+            bezier.addLine(to: CGPoint(x: 20, y: 0))
+            bezier.addCurve(to: CGPoint(x: 5, y: 15),
+                            controlPoint1: CGPoint(x: 12, y: 0),
+                            controlPoint2: CGPoint(x: 5, y: 8))
+            bezier.addLine(to: CGPoint(x: 5, y: height - 10))
+            bezier.addCurve(to: CGPoint(x: 0, y: height),
+                            controlPoint1: CGPoint(x: 5, y: height - 1),
+                            controlPoint2: CGPoint(x: 0, y: height))
+            bezier.addLine(to: CGPoint(x: -1, y: height))
+            bezier.addCurve(to: CGPoint(x: 12, y: height - 4),
+                            controlPoint1: CGPoint(x: 4, y: height + 1),
+                            controlPoint2: CGPoint(x: 8, y: height - 1))
+            bezier.addCurve(to: CGPoint(x: 20, y: height),
+                            controlPoint1: CGPoint(x: 15, y: height),
+                            controlPoint2: CGPoint(x: 20, y: height))
+        }
+
+        bezier.close()
+        return Path(bezier.cgPath)
+    }
+}
+
+extension Color {
+    /// 解析后端下发的 `#rrggbb`
+    init?(hex: String) {
+        var trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("#") { trimmed.removeFirst() }
+        guard trimmed.count == 6, let value = UInt32(trimmed, radix: 16) else { return nil }
+        self.init(
+            .sRGB,
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+}

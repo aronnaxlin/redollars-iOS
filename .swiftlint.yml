@@ -1,0 +1,53 @@
+included:
+  - ReDollars
+  - ReDollarsTests
+
+excluded:
+  - Spike            # 弃置的 spike 代码，不做规范约束
+  - refs
+
+disabled_rules:
+  - todo             # 允许 TODO 标注未完成分支
+  - trailing_comma
+
+opt_in_rules:
+  - empty_count
+  - explicit_init
+  - first_where
+  - last_where
+  - force_unwrapping
+  - implicit_return
+  - redundant_nil_coalescing
+  - toggle_bool
+  - unneeded_parentheses_in_closure_argument
+
+line_length:
+  warning: 120
+  error: 160
+  ignores_comments: true
+  ignores_urls: true
+
+type_body_length:
+  warning: 300
+  error: 450
+
+file_length:
+  warning: 500
+  error: 800
+
+function_body_length:
+  warning: 60
+  error: 100
+
+identifier_name:
+  min_length:
+    warning: 2
+  excluded: [id, ok, ws, uid, js]
+
+# 强制解包在生产代码里视为错误 —— spike 阶段踩过 nil 崩溃的亏
+force_unwrapping:
+  severity: warning
+
+nesting:
+  type_level:
+    warning: 2

@@ -1,0 +1,166 @@
+import Foundation
+import OSLog
+
+/// WebSocket 客户端（对标 Android 的 `DollarsWs.kt`）。
+///
+/// ⚠️ **生命周期必须挂在 App/Scene 级，不能绑到任何单个视图。**
+/// Phase 0 踩过：把接收循环绑在 `View.onDisappear` 上，切换标签页即被取消 ——
+/// 症状是发送正常、心跳照发、连接看似活着，但再也收不到任何帧（`SPIKE.md` §3 坑 6）。
+actor DollarsSocket {
+
+    private let logger = Logger(subsystem: "mk.ry.redollars", category: "socket")
+
+    private var task: URLSessionWebSocketTask?
+    private var receiveLoop: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+
+    private let continuation: AsyncStream<WsEvent>.Continuation
+    private var uid: String?
+    private var isStopping = false
+
+    /// 事件流。调用方持有一份，**App 生命周期内长驻消费**。
+    nonisolated let events: AsyncStream<WsEvent>
+
+    init() {
+        let (stream, continuation) = AsyncStream<WsEvent>.makeStream(bufferingPolicy: .bufferingNewest(256))
+        self.events = stream
+        self.continuation = continuation
+    }
+
+    // MARK: - 生命周期
+
+    /// 连接。`uid` 可为 nil（未登录时），拿到之后用 `updateUID(_:)` 补发 identify。
+    func connect(uid: String?) {
+        self.uid = uid
+        isStopping = false
+        openSocket()
+    }
+
+    func disconnect() {
+        isStopping = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        teardown()
+        logger.info("WS 主动断开")
+    }
+
+    /// 拿到 uid 后补发 identify。
+    /// ⚠️ 冷启动时 uid 必然为空（来自页面 JS），此时只能发不带 uid 的 identify，
+    /// 而后端按 uid + 内容哈希登记 pending —— 不补发则 tempId 永不回传（`SPIKE.md` §2 坑 4）。
+    func updateUID(_ uid: String) async {
+        guard self.uid != uid else { return }
+        self.uid = uid
+        await send(.identify(uid: uid))
+        logger.info("已补发带 uid 的 identify")
+    }
+
+    // MARK: - 发送
+
+    func send(_ command: WsCommand) async {
+        guard let task else { return }
+        do {
+            try await task.send(.string(command.json))
+        } catch {
+            logger.error("WS 发送失败：\(error.localizedDescription, privacy: .public)")
+            scheduleReconnect()
+        }
+    }
+
+    // MARK: - 内部
+
+    private func openSocket() {
+        teardown()
+
+        let socket = URLSession.shared.webSocketTask(with: AppConfig.websocket)
+        task = socket
+        socket.resume()
+        logger.info("WS 连接中")
+
+        Task { [uid] in
+            if let uid {
+                await self.send(.identify(uid: uid))
+            } else {
+                // 未登录也能读，identify 不带 uid
+                await self.sendRaw(#"{"type":"identify"}"#)
+            }
+        }
+
+        heartbeat = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: AppConfig.heartbeatInterval)
+                guard !Task.isCancelled else { break }
+                await self?.send(.ping)
+            }
+        }
+
+        receiveLoop = Task { [weak self] in
+            await self?.runReceiveLoop()
+        }
+    }
+
+    private func sendRaw(_ text: String) async {
+        try? await task?.send(.string(text))
+    }
+
+    private func runReceiveLoop() async {
+        guard let task else { return }
+        while !Task.isCancelled {
+            do {
+                let message = try await task.receive()
+                switch message {
+                case .string(let text):
+                    handle(text)
+                case .data(let data):
+                    handle(String(decoding: data, as: UTF8.self))
+                @unknown default:
+                    break
+                }
+            } catch {
+                guard !isStopping else { return }
+                logger.error("WS 接收中断：\(error.localizedDescription, privacy: .public)")
+                scheduleReconnect()
+                return
+            }
+        }
+    }
+
+    private func handle(_ text: String) {
+        do {
+            let event = try WsEventDecoder.decode(text)
+            if case .unhandled(let type, _) = event {
+                logger.debug("未建模的帧类型：\(type, privacy: .public)")
+            }
+            continuation.yield(event)
+        } catch {
+            logger.error("帧解码失败：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard !isStopping, reconnectTask == nil else { return }
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: AppConfig.reconnectDelay)
+            guard let self, !Task.isCancelled else { return }
+            await self.performReconnect()
+        }
+    }
+
+    private func performReconnect() {
+        reconnectTask = nil
+        guard !isStopping else { return }
+        logger.info("WS 重连")
+        openSocket()
+        // 重连后由 MessageRepository 触发 gap recovery（since_db_id 补洞）
+        continuation.yield(.unhandled(type: "__reconnected", raw: ""))
+    }
+
+    private func teardown() {
+        heartbeat?.cancel()
+        heartbeat = nil
+        receiveLoop?.cancel()
+        receiveLoop = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+    }
+}

@@ -5,9 +5,12 @@
 
 **状态图例**：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞 · `[-]` 已放弃/不做
 
-**最后更新**：2026-07-20 · **当前阶段**：Phase 0 Spike — **S1/S2/S3 三条主路径全部通过** ✅
+**最后更新**：2026-07-20 · **当前阶段**：**Phase 1 完成** ✅ —— 下一步 Phase 2（前置：rymk-auth 授权）
 
-> 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立，Phase 1 可以开工。
+> 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立。
+>
+> ✅ **Phase 1 完成标准已达成**：能装到手机上、看到实时消息、能发出消息。
+> 另含历史分页、断线补洞、本地缓存、发送兜底与重试。
 
 > ✅ **已在 iOS 27 Beta 真机复核通过**（登录 / 发帖 / 闭环全链路，零崩溃，tempId 回传 0.35s）。
 > 工具链不匹配仍在（Xcode 26.3 不支持 iOS 27），影响是**真机崩溃无符号化堆栈** —— 详见环境约束。
@@ -357,20 +360,110 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 
 **完成标准**：能装到手机上，看到实时消息，能发出消息。
 
-- [ ] 正式工程骨架（`IOS_APP_SPEC.md` §3 目录结构）
-- [ ] SwiftLint 接入
-- [ ] DTO 层 + `FlexInt64`（注意 §4.2 三处实测校正：裸数组、`status` 字段判定、`db_id`）
-- [ ] `RestClient`（actor）：messages 分页 / status / confirm
-- [ ] `DollarsSocket`（actor + AsyncStream）：identify、心跳、重连、帧解码
-- [ ] `MessageRepository`：WS 流 + REST 分页 + 补洞合并（对标 Android 628 行，语义照抄）
-- [ ] SwiftData 消息缓存 + 冷启动加载
-- [ ] 消息列表 UI（头像/昵称/时间/颜色），BBCode **纯文本子集**
-- [ ] `BangumiWebView` + 发帖 JS 桥
-- [ ] rymk-auth JWT 登录流 + Keychain 存储
-- [ ] 发送闭环：乐观气泡 → `pending_message` → 发帖 → tempId 回填 → 失败重试
-- [ ] 测试：DTO 解码 fixture、REST URLProtocol stub、Repository 合并语义
+**UI 基调**：对齐 iMessage（蓝图 §2.3，2026-07-20 确定）。取舍时优先 iMessage 做法。
+
+- [x] 正式工程骨架（`IOS_APP_SPEC.md` §3 目录结构）—— `ReDollars/`，xcodegen，Swift 6 complete concurrency
+- [x] SwiftLint 接入 —— `.swiftlint.yml` + preBuildScript（未装时降级为 warning，不阻断构建）
+- [x] DTO 层 + `FlexInt64` —— **必填字段用非可选类型**，schema 不匹配立刻抛错
+- [x] `RestClient`（actor）：messages 分页 / context / auth。confirm 待发送闭环时补
+- [x] `DollarsSocket`（actor + AsyncStream）：identify、心跳、重连、帧解码
+- [x] 测试：22 个单元测试全过（FlexInt64 形态、DTO 解码、WS 帧、消息分组）
+- [x] iMessage 式排版：`MessageGrouping`（分组 + 时间分隔条）+ `MessageBubble`（气泡尾巴）
+- [x] 真机验证：构建、安装、运行于 iOS 27，零崩溃
+- [x] 消息列表可见（截图核验，非口头断言）
+
+#### ⚠️ Phase 1 实测坑（首屏白屏 + 头像不显示）
+
+**坑 A：`edited_at` 是 ISO 日期字符串，一条坏数据毁掉整批**
+
+`VERIFICATION.md` 当时的样本里 `edited_at` 恰好全为 null，据此误建模成 `FlexInt64?`。
+真实值是 `"2026-07-20T08:11:24.214Z"` —— `Int64(...)` 解析失败即抛错，
+**40 条里只要有 1 条被编辑过，首屏就整个空白**。
+
+更深的问题：必填字段用非可选类型（防静默 nil）带来了「全有或全无」的脆弱性。
+**解法是两者兼得**：`LenientArray<Element>` —— **单条严格、整批容错**，
+坏条目跳过并记录（不静默吞掉），不连累其余。REST 与 WS 两侧都已启用。
+
+**坑 B：视图重算把头像请求饿死（NSURLError -999）**
+
+`ChatScreen.items` 原本是计算属性，每次视图更新都重跑 `MessageGrouping.build`。
+而在线人数每秒变一次（自己加的 debounce）会触发视图更新 →
+`AsyncImage` 被反复重建 → 正在进行的图片请求被**取消** → 头像永远是灰圈。
+
+**解法**：① 分组结果缓存在 `ChatStore.displayItems`，只在 messages 变化时重算；
+② 头像改用 `AvatarView` + 进程级 `AvatarCache` actor，加载生命周期与视图解耦。
+
+→ **Phase 1 约束：列表项的派生数据不要放在 View 的计算属性里；
+图片加载不要用 `AsyncImage`（其请求绑定视图实例）。**
+- [x] `BangumiSession` 登录态：cookie 判定（`chii_auth` 非空）、uid 提取与持久化、三点菜单授权入口
+      **端到端验证通过**（2026-07-20，截图核验）：登录成功 → 指示灯转绿 →
+      自己的消息右对齐并渲染为 tint 气泡 → `currentUID` 生效
+
+      #### ⚠️ 实测坑：气泡尾巴不能与主体并进同一条 Path
+
+      手写 `BubbleShape` 时把尾巴作为第二个 subpath 加进圆角矩形的同一条 `Path`，
+      两个 subpath **缠绕方向相反**，非零填充规则下重叠区互相抵消，
+      在气泡角上挖出一个白色三角缺口。
+      **解法**：拆成两个独立 Shape（`RoundedRectangle` + `BubbleTail`）各自填充同一种样式，
+      重叠处只是画两遍，不产生抵消。
+- [x] `MessageRepository`（actor）：WS 流 + REST 分页 + 补洞合并的单一事实源
+- [x] SwiftData 消息缓存 + 冷启动加载 —— **存原始 JSON 而非逐字段建模**：
+      后端字段随时可能增减（`edited_at` 已吃过亏），逐字段会把每次协议漂移
+      变成一次 SwiftData 迁移；存 payload 则解码集中在 `MessageDTO` 一处
+- [x] 消息列表 UI（头像/昵称/时间/颜色）—— iMessage 式排版，对照真机截图校准
+- [x] `BangumiWebView` + 发帖 JS 桥
+- [-] rymk-auth JWT 登录流 + Keychain 存储 —— **移至 Phase 2 前置**（Phase 1 不需要：
+      读走匿名、发帖走 cookie 同源）
+- [x] 发送闭环：乐观气泡 → `pending_message` → 发帖 → tempId 回填
+      - [x] 兜底：10s 窗口过期走 `POST /messages/confirm`
+            ⚠️ 服务端**只回溯 20 秒**（`messagesApi.ts` 的 `cutoff = now - 20`），
+            且按 uid + 空白折叠后的正文精确匹配 —— 兜底必须在窗口一到就发起
+      - [x] 失败气泡的重试 / 删除入口
+- [x] **历史消息分页**（上滑加载更多）—— 顶部哨兵进入可视区即用 `before_id` 翻页
+- [x] 断线重连后的 gap recovery —— `__reconnected` 事件触发 `since_db_id` 补洞
+- [x] 测试：**55 个，8 个套件**
+      - DTO 解码 fixture（含缺必填字段应抛错、ISO 日期 `edited_at`、整批容错）
+      - REST 用 `StubURLProtocol` 打桩：裸数组、坏数据跳过、`auth/me` 看 `status`
+        而非 HTTP 码、confirm 命中/未命中、**分页游标 `before_id` vs `since_db_id` 不混用**
+      - Repository 合并语义：去重、同 id 后到者覆盖、翻页游标取最旧、到顶后不再请求、
+        **补洞游标取 `dbId` 而非 `id`**
+      - MessageStore：upsert 不产生重复行、`maxDbID` 取 dbId、payload 完整还原、limit 生效
 
 ## Phase 2 — 富媒体渲染
+
+### 前置：rymk-auth JWT 授权（2026-07-20 调研完成，未实现）
+
+本项目有**两套独立认证**，Phase 1 只做了第一套：
+
+| | 用途 | 状态 |
+|---|---|---|
+| Bangumi 会话（cookie） | WebView 同源发帖 | ✅ Phase 1 已做 |
+| **rymk-auth JWT** | 后端鉴权接口 + `up.ry.mk` 上传 | ❌ 未做 |
+
+安卓版登录后弹出的「授权一个 Bangumi app」界面即此流程的中间环节。
+
+**流程**（读自 `refs/android` 的 `Config.kt` 与 `ChatViewModel.kt`）：
+
+1. WebView 打开
+   `https://auth.ry.mk/api/auth/bangumi/start?mode=popup&client=re-dollars&origin=https://bgm.tv&state=<nonce>`
+2. auth.ry.mk 重定向至 **Bangumi OAuth 授权页**（用户看到的授权界面）
+3. 用户授权后，callback 页通过 **`window.opener.postMessage`** 回传签名 JWT
+4. WebView 需注入 **`window.opener` shim** 接住（真 WebView 无 opener）
+5. 拿到 JWT 后**必须把 WebView 导航回 bgm.tv**，否则同源发帖失效
+
+**该 JWT 的用途**：reactions、编辑/删除消息、已读状态、push register、图片上传。
+它同时被后端和 `up.ry.mk` 接受，而旧的不透明 `dollars_auth` token 上传服务器不认。
+
+⚠️ **在途保护（安卓源码注释指出的坑）**：OAuth 重定向链会经过仍暴露
+`CHOBITS_UID` 的 bgm.tv 页面（`/oauth/authorize`），**会二次触发登录检测** →
+重新 mint nonce → 回来的 JWT 因 state 不匹配被拒。必须判断「同一 uid 已有请求在途则忽略」。
+
+- [ ] `Auth/RymkAuth.swift`：start URL 构造、nonce 校验、JWT 存 Keychain
+- [ ] `WebBridge` 注入 `window.opener` shim 接 postMessage
+- [ ] 流程结束后导航回 bgm.tv
+- [ ] 在途保护（同 uid 重复触发时忽略）
+
+
 
 - [ ] BBCode 解析层（纯函数 + golden test）
 - [ ] 行内渲染：样式、链接、`[user]` 提及、smilies

@@ -1,0 +1,148 @@
+import Foundation
+import OSLog
+
+/// 后端 REST 客户端（对标 Android 的 `RestApi.kt`）。
+///
+/// ⚠️ **端点响应形状不统一**（`VERIFICATION.md` M1，Phase 0 实测确认）：
+/// - `GET /messages` 返回**裸数组**
+/// - `/search`、`/gallery`、`/notifications`、`/users/*`、`/favorites` 返回**信封** `{status:true, ...}`
+///
+/// 解码层不能统一处理，故此处按端点分别建模。
+actor RestClient {
+
+    private let logger = Logger(subsystem: "mk.ry.redollars", category: "rest")
+    private let session: URLSession
+    private let decoder = JSONDecoder()
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    // MARK: - 错误
+
+    enum RestError: LocalizedError {
+        case httpStatus(Int)
+        case notAuthenticated
+        case decoding(any Error)
+
+        var errorDescription: String? {
+            switch self {
+            case .httpStatus(let code): "HTTP \(code)"
+            case .notAuthenticated: "未登录"
+            case .decoding(let error): "解码失败：\(error)"
+            }
+        }
+    }
+
+    // MARK: - 消息
+
+    /// 最近消息。**裸数组，非信封。**
+    func recentMessages(limit: Int = 40) async throws -> [MessageDTO] {
+        try await getBareArray("messages", query: ["limit": String(limit)])
+    }
+
+    /// 历史回溯。用 `id`（不是 `dbId`）作游标。
+    func messages(before id: FlexInt64, limit: Int = 40) async throws -> [MessageDTO] {
+        try await getBareArray("messages", query: ["before_id": id.description, "limit": String(limit)])
+    }
+
+    /// 补洞：断线重连后拿本地最大 db id 拉增量。
+    /// ⚠️ 用 `dbId` 而非 `id` —— 两者同值但分页语义不同（`VERIFICATION.md` M2）。
+    func messages(sinceDbID id: FlexInt64, limit: Int = 200) async throws -> [MessageDTO] {
+        try await getBareArray("messages", query: ["since_db_id": id.description, "limit": String(limit)])
+    }
+
+    /// 单条消息的上下文 —— 通知点击深链跳转用（`VERIFICATION.md` F4）。
+    func context(of id: FlexInt64) async throws -> [MessageDTO] {
+        try await getBareArray("messages/context/\(id.description)", query: [:])
+    }
+
+    /// 发帖兜底确认。
+    ///
+    /// `pending_message` 的 tempId 回传是主路径；本端点是它失效时的补救
+    /// （WS 断开、10 秒窗口过期等）。
+    ///
+    /// ⚠️ **服务端只回溯 20 秒**（`messagesApi.ts`：`cutoff = now - 20`），
+    /// 且按 uid + **空白折叠后的正文**精确匹配。所以兜底必须在发送后很快发起，
+    /// 拖久了即使消息已入库也查不到。
+    ///
+    /// 返回 nil 表示未找到（不代表发送失败，可能只是超出回溯窗口）。
+    func confirmMessage(uid: Int64, message: String) async throws -> MessageDTO? {
+        struct ConfirmEnvelope: Decodable {
+            let status: Bool
+            let found: Bool
+            let message: MessageDTO?
+        }
+
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/confirm"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["uid": uid, "message": message])
+
+        let (data, response) = try await session.data(for: request)
+        try Self.ensureHTTPOK(response)
+        do {
+            let envelope = try decoder.decode(ConfirmEnvelope.self, from: data)
+            return envelope.found ? envelope.message : nil
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    // MARK: - 认证
+
+    /// ⚠️ **未认证时返回 HTTP 200 + `{"status":false}`，不是 401。**
+    /// 判定必须看 `status` 字段而非 HTTP 状态码，否则会把未登录误判为已登录
+    /// （`VERIFICATION.md` M3）。
+    func isAuthenticated() async throws -> Bool {
+        struct AuthMeEnvelope: Decodable {
+            let status: Bool
+        }
+        let (data, response) = try await request("auth/me", query: [:])
+        try Self.ensureHTTPOK(response)
+        do {
+            return try decoder.decode(AuthMeEnvelope.self, from: data).status
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    // MARK: - 内部
+
+    /// ⚠️ 用 `LenientArray` 而非 `[MessageDTO]`：单条严格、整批容错。
+    /// 直接解 `[MessageDTO]` 时一条坏数据会让整批 40 条全废（已踩过，见 `LenientArray` 注释）。
+    private func getBareArray(_ path: String, query: [String: String]) async throws -> [MessageDTO] {
+        let (data, response) = try await request(path, query: query)
+        try Self.ensureHTTPOK(response)
+        do {
+            let batch = try decoder.decode(LenientArray<MessageDTO>.self, from: data)
+            for failure in batch.failures {
+                logger.error("第 \(failure.index) 条解码失败已跳过：\(String(describing: failure.error), privacy: .public)")
+            }
+            return batch.elements
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    private func request(_ path: String, query: [String: String]) async throws -> (Data, URLResponse) {
+        var components = URLComponents(
+            url: AppConfig.backendAPI.appendingPathComponent(path),
+            resolvingAgainstBaseURL: false
+        )
+        if !query.isEmpty {
+            components?.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = components?.url else {
+            throw RestError.httpStatus(-1)
+        }
+        return try await session.data(from: url)
+    }
+
+    private static func ensureHTTPOK(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { return }
+        guard (200..<300).contains(http.statusCode) else {
+            throw RestError.httpStatus(http.statusCode)
+        }
+    }
+}
