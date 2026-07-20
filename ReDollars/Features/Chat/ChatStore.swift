@@ -32,8 +32,20 @@ final class ChatStore {
     private(set) var connectionState: ConnectionState = .idle
     private(set) var typingUsers: [String: String] = [:]   // uid → nickname
 
-    /// 当前登录用户的 uid。用于判定气泡左右对齐。
-    var currentUID: Int64?
+    /// 当前登录用户的 uid。决定气泡左右对齐，并透传给 WS 的 identify。
+    private(set) var currentUID: Int64?
+
+    /// 登录态变化时调用。
+    /// ⚠️ 必须把 uid 补发给 WS —— 后端按 uid + 内容哈希登记 pending_message，
+    /// 不带 uid 时 tempId 永不回传，发送闭环会静默失败（`SPIKE.md` §2 坑 4）。
+    func applySignedInUID(_ uid: Int64?) async {
+        guard currentUID != uid else { return }
+        currentUID = uid
+        rebuildDisplayItems()
+        if let uid {
+            await socket.updateUID(String(uid))
+        }
+    }
 
     enum ConnectionState: Equatable {
         case idle

@@ -392,6 +392,9 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 
 → **Phase 1 约束：列表项的派生数据不要放在 View 的计算属性里；
 图片加载不要用 `AsyncImage`（其请求绑定视图实例）。**
+- [~] `BangumiSession` 登录态：cookie 判定（`chii_auth` 非空）、uid 提取与持久化、三点菜单授权入口
+      - [x] 代码完成，编译通过，收起态 UI 截图核验
+      - [ ] **登录流程未端到端验证**（需人工点击，`simctl` 无点击能力）
 - [ ] `MessageRepository`：WS 流 + REST 分页 + 补洞合并（对标 Android 628 行，语义照抄）
 - [ ] SwiftData 消息缓存 + 冷启动加载
 - [ ] 消息列表 UI（头像/昵称/时间/颜色），BBCode **纯文本子集**

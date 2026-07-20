@@ -10,12 +10,14 @@ import SwiftUI
 struct ChatScreen: View {
 
     let store: ChatStore
+    let session: BangumiSession
 
     @State private var draft = ""
     /// 用户上滑看历史时不强制拉回底部 —— iMessage 的行为
     @State private var isPinnedToBottom = true
     /// 标题胶囊是否展开显示在线人数
     @State private var isTitleExpanded = false
+    @State private var isShowingLogin = false
 
     /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
     private var items: [MessageGrouping.Item] { store.displayItems }
@@ -32,6 +34,10 @@ struct ChatScreen: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) { titleCapsule }
+                    ToolbarItem(placement: .topBarTrailing) { accountMenu }
+                }
+                .sheet(isPresented: $isShowingLogin) {
+                    LoginSheet(session: session)
                 }
         }
     }
@@ -76,12 +82,16 @@ struct ChatScreen: View {
         .buttonStyle(.plain)
     }
 
-    /// 连接状态指示灯。颜色在此处承载语义（连通/连接中/失败），
-    /// 与「装饰性配色不写死」不冲突。
+    /// 指示灯。颜色承载语义（与「装饰性配色不写死」不冲突），
+    /// 同时反映**连接**与**授权**两个维度：
+    /// - 绿：已连通且已登录 —— 可读可发
+    /// - 黄：已连通但未登录 —— 只读，需要走三点菜单授权
+    /// - 灰：连接中
+    /// - 红：连接失败
     private var statusColor: Color {
         switch store.connectionState {
-        case .live: .green
-        case .connecting: .orange
+        case .live: session.state.isSignedIn ? .green : .yellow
+        case .connecting: .secondary
         case .failed: .red
         case .idle: .secondary
         }
@@ -89,10 +99,45 @@ struct ChatScreen: View {
 
     private var expandedDetail: String {
         switch store.connectionState {
-        case .live: "\(store.onlineCount) 人在线"
+        case .live:
+            session.state.isSignedIn
+                ? "\(store.onlineCount) 人在线"
+                : "\(store.onlineCount) 人在线 · 未登录"
         case .connecting: "连接中…"
         case .failed: "连接失败"
         case .idle: "未连接"
+        }
+    }
+
+    // MARK: - 账号菜单
+
+    private var accountMenu: some View {
+        Menu {
+            switch session.state {
+            case .signedIn(let uid):
+                Section("已登录") {
+                    Text("UID \(String(uid))")
+                }
+                Button("重新提取身份") {
+                    Task { await session.refreshAfterLogin() }
+                }
+                Button("退出登录", role: .destructive) {
+                    session.signOut()
+                }
+            case .signedOut, .unknown:
+                Button {
+                    isShowingLogin = true
+                } label: {
+                    Label("登录 Bangumi", systemImage: "person.crop.circle.badge.plus")
+                }
+                Text("未登录时可以浏览，但不能发送消息")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 32, height: 32)
+                .floatingSurface(in: .circle, interactive: true)
         }
     }
 
