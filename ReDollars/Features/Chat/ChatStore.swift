@@ -22,6 +22,10 @@ final class ChatStore {
 
     private(set) var isLoadingOlder = false
     private(set) var hasReachedOldest = false
+    /// 首屏（缓存 + 网络）是否已落定。
+    /// ⚠️ 在此之前**不能**让顶部翻页哨兵生效 —— 初次布局时 LazyVStack 会物化它，
+    /// 立刻触发向前翻页往列表头部插内容，把滚动位置从底部推走。
+    private(set) var hasLoadedInitial = false
 
     /// WebView 引擎由 `BangumiSession` 持有 —— 发帖需要它，启动时注入
     @ObservationIgnored
@@ -88,6 +92,7 @@ final class ChatStore {
 
         // ② 再拉网络校正
         await loadInitialMessages()
+        hasLoadedInitial = true
 
         let stream = socket.events
         consumeTask = Task { [weak self] in

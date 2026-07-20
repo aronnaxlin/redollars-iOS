@@ -151,8 +151,9 @@ struct ChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    // 顶部哨兵：进入可视区即加载更早的历史
-                    if !store.hasReachedOldest {
+                    // 顶部哨兵：进入可视区即加载更早的历史。
+                    // 必须等首屏落定后才挂上，否则初次布局就会触发翻页并推走滚动位置。
+                    if store.hasLoadedInitial, !store.hasReachedOldest {
                         ProgressView()
                             .padding(.vertical, 12)
                             .onAppear { Task { await store.loadOlderIfNeeded() } }
@@ -169,6 +170,12 @@ struct ChatScreen: View {
                 .padding(.bottom, 20)
             }
             .defaultScrollAnchor(.bottom)
+            // 内容分两批到达（先缓存、后网络），`defaultScrollAnchor` 只在首次布局生效，
+            // 因此首屏落定后必须**显式**贴底一次，否则最新消息会被压在输入栏后面。
+            .onChange(of: store.hasLoadedInitial) { _, done in
+                guard done, let last = items.last else { return }
+                proxy.scrollTo(last.id, anchor: .bottom)
+            }
             .onChange(of: store.messages.count) {
                 guard isPinnedToBottom, let last = items.last else { return }
                 withAnimation(.easeOut(duration: 0.22)) {
