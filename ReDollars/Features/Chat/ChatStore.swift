@@ -21,6 +21,12 @@ final class ChatStore {
     // MARK: - 对 UI 暴露的状态
 
     private(set) var messages: [MessageDTO] = []
+
+    /// ⚠️ 分组结果**在此缓存**，不要放在 View 的计算属性里。
+    /// 放在 View 里会在每次视图更新时重算（在线人数每秒变一次就会触发），
+    /// 导致 `AsyncImage` 被反复重建、正在进行的图片请求被取消（NSURLError -999），
+    /// 头像永远加载不出来。只在 messages 真正变化时重算。
+    private(set) var displayItems: [MessageGrouping.Item] = []
     /// 已节流。原始帧约 0.7 帧/秒，直接驱动 UI 会拖累列表渲染（`SPIKE.md` §3）。
     private(set) var onlineCount: Int = 0
     private(set) var connectionState: ConnectionState = .idle
@@ -67,6 +73,7 @@ final class ChatStore {
             let recent = try await rest.recentMessages(limit: 40)
             // 后端按时间倒序返回，UI 需要正序（旧→新）
             messages = recent.sorted { $0.id < $1.id }
+            rebuildDisplayItems()
             logger.info("首屏加载 \(recent.count) 条")
         } catch {
             logger.error("首屏加载失败：\(error.localizedDescription, privacy: .public)")
@@ -115,6 +122,11 @@ final class ChatStore {
             byID[message.id] = message
         }
         messages = byID.values.sorted { $0.id < $1.id }
+        rebuildDisplayItems()
+    }
+
+    private func rebuildDisplayItems() {
+        displayItems = MessageGrouping.build(from: messages, currentUID: currentUID)
     }
 
     /// 1 秒 debounce —— 高频帧不逐个驱动 UI。

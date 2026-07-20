@@ -44,15 +44,10 @@ struct MessageBubble: View {
 
     @ViewBuilder
     private var avatarSlot: some View {
-        // 仅组内首条显示头像；其余留同宽空位保持对齐
-        if item.isGroupStart {
-            AsyncImage(url: message.avatarURL) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Circle().fill(.quaternary)
-            }
-            .frame(width: 30, height: 30)
-            .clipShape(.circle)
+        // ⚠️ 头像贴在**组内最后一条**旁边（底部对齐），这是 iMessage 的做法；
+        // 昵称则在组内第一条**上方**。两者位置不同，别搞反。
+        if item.isGroupEnd {
+            AvatarView(url: message.avatarURL)
         } else {
             Color.clear.frame(width: 30, height: 1)
         }

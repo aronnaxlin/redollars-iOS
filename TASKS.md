@@ -367,6 +367,31 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 - [x] 测试：22 个单元测试全过（FlexInt64 形态、DTO 解码、WS 帧、消息分组）
 - [x] iMessage 式排版：`MessageGrouping`（分组 + 时间分隔条）+ `MessageBubble`（气泡尾巴）
 - [x] 真机验证：构建、安装、运行于 iOS 27，零崩溃
+- [x] 消息列表可见（截图核验，非口头断言）
+
+#### ⚠️ Phase 1 实测坑（首屏白屏 + 头像不显示）
+
+**坑 A：`edited_at` 是 ISO 日期字符串，一条坏数据毁掉整批**
+
+`VERIFICATION.md` 当时的样本里 `edited_at` 恰好全为 null，据此误建模成 `FlexInt64?`。
+真实值是 `"2026-07-20T08:11:24.214Z"` —— `Int64(...)` 解析失败即抛错，
+**40 条里只要有 1 条被编辑过，首屏就整个空白**。
+
+更深的问题：必填字段用非可选类型（防静默 nil）带来了「全有或全无」的脆弱性。
+**解法是两者兼得**：`LenientArray<Element>` —— **单条严格、整批容错**，
+坏条目跳过并记录（不静默吞掉），不连累其余。REST 与 WS 两侧都已启用。
+
+**坑 B：视图重算把头像请求饿死（NSURLError -999）**
+
+`ChatScreen.items` 原本是计算属性，每次视图更新都重跑 `MessageGrouping.build`。
+而在线人数每秒变一次（自己加的 debounce）会触发视图更新 →
+`AsyncImage` 被反复重建 → 正在进行的图片请求被**取消** → 头像永远是灰圈。
+
+**解法**：① 分组结果缓存在 `ChatStore.displayItems`，只在 messages 变化时重算；
+② 头像改用 `AvatarView` + 进程级 `AvatarCache` actor，加载生命周期与视图解耦。
+
+→ **Phase 1 约束：列表项的派生数据不要放在 View 的计算属性里；
+图片加载不要用 `AsyncImage`（其请求绑定视图实例）。**
 - [ ] `MessageRepository`：WS 流 + REST 分页 + 补洞合并（对标 Android 628 行，语义照抄）
 - [ ] SwiftData 消息缓存 + 冷启动加载
 - [ ] 消息列表 UI（头像/昵称/时间/颜色），BBCode **纯文本子集**

@@ -9,9 +9,8 @@ struct ChatScreen: View {
     /// 用户上滑看历史时不强制拉回底部 —— iMessage 的行为
     @State private var isPinnedToBottom = true
 
-    private var items: [MessageGrouping.Item] {
-        MessageGrouping.build(from: store.messages, currentUID: store.currentUID)
-    }
+    /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
+    private var items: [MessageGrouping.Item] { store.displayItems }
 
     var body: some View {
         NavigationStack {

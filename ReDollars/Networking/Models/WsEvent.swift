@@ -32,7 +32,8 @@ enum WsEventDecoder {
     /// ⚠️ `new_messages` 的消息数组挂在 **`payload`** 键下 ——
     /// 不是裸数组，也不是 `messages`（`SPIKE.md` §3 实测）。
     private struct NewMessagesFrame: Decodable {
-        let payload: [MessageDTO]
+        /// 同样用 LenientArray —— 一条坏数据不应让整帧新消息全丢
+        let payload: LenientArray<MessageDTO>
     }
 
     private struct OnlineCountFrame: Decodable {
@@ -56,7 +57,7 @@ enum WsEventDecoder {
         switch type {
         case "new_messages":
             let frame = try decoder.decode(NewMessagesFrame.self, from: data)
-            return .newMessages(frame.payload)
+            return .newMessages(frame.payload.elements)
 
         case "online_count_update":
             let frame = try decoder.decode(OnlineCountFrame.self, from: data)

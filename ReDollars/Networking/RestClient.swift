@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// 后端 REST 客户端（对标 Android 的 `RestApi.kt`）。
 ///
@@ -9,6 +10,7 @@ import Foundation
 /// 解码层不能统一处理，故此处按端点分别建模。
 actor RestClient {
 
+    private let logger = Logger(subsystem: "mk.ry.redollars", category: "rest")
     private let session: URLSession
     private let decoder = JSONDecoder()
 
@@ -75,11 +77,17 @@ actor RestClient {
 
     // MARK: - 内部
 
+    /// ⚠️ 用 `LenientArray` 而非 `[MessageDTO]`：单条严格、整批容错。
+    /// 直接解 `[MessageDTO]` 时一条坏数据会让整批 40 条全废（已踩过，见 `LenientArray` 注释）。
     private func getBareArray(_ path: String, query: [String: String]) async throws -> [MessageDTO] {
         let (data, response) = try await request(path, query: query)
         try Self.ensureHTTPOK(response)
         do {
-            return try decoder.decode([MessageDTO].self, from: data)
+            let batch = try decoder.decode(LenientArray<MessageDTO>.self, from: data)
+            for failure in batch.failures {
+                logger.error("第 \(failure.index) 条解码失败已跳过：\(String(describing: failure.error), privacy: .public)")
+            }
+            return batch.elements
         } catch {
             throw RestError.decoding(error)
         }

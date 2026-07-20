@@ -167,3 +167,53 @@ struct WsEventTests {
         #expect(json.contains("你好"))
     }
 }
+
+@Suite("整批容错")
+struct LenientArrayTests {
+
+    /// 回归测试：`edited_at` 曾被误建模成 FlexInt64（实为 ISO 日期字符串），
+    /// 导致 40 条里有 1 条被编辑过就整批解码失败，首屏白屏。
+    @Test("edited_at 是 ISO 日期字符串，不是时间戳")
+    func decodesISOEditedAt() throws {
+        let json = """
+        {"id":1,"db_id":1,"uid":1,"message":"x","timestamp":"1784500000",
+         "edited_at":"2026-07-20T08:11:24.214Z","original_content":"旧文本"}
+        """
+        let dto = try JSONDecoder().decode(MessageDTO.self, from: Data(json.utf8))
+        #expect(dto.editedAt == "2026-07-20T08:11:24.214Z")
+        #expect(dto.isEdited == true)
+    }
+
+    @Test("一条坏数据不连累整批")
+    func skipsBadElementOnly() throws {
+        let json = """
+        [{"id":1,"db_id":1,"uid":1,"message":"好","timestamp":"1"},
+         {"id":2,"db_id":2,"uid":2},
+         {"id":3,"db_id":3,"uid":3,"message":"也好","timestamp":"3"}]
+        """
+        let batch = try JSONDecoder().decode(LenientArray<MessageDTO>.self, from: Data(json.utf8))
+        #expect(batch.elements.count == 2)
+        #expect(batch.failures.count == 1)
+        #expect(batch.failures.first?.index == 1)
+    }
+
+    @Test("坏数据必须被记录，不能静默吞掉")
+    func reportsFailures() throws {
+        let json = #"[{"nope":1}]"#
+        let batch = try JSONDecoder().decode(LenientArray<MessageDTO>.self, from: Data(json.utf8))
+        #expect(batch.elements.isEmpty)
+        #expect(batch.failures.count == 1)
+    }
+
+    @Test("reply_details 正文字段叫 content，且有 firstImage")
+    func decodesReplyDetails() throws {
+        let json = """
+        {"id":1,"db_id":1,"uid":1,"message":"x","timestamp":"1",
+         "reply_details":{"uid":712539,"nickname":"某人","avatar":"a.jpg",
+                          "content":"","firstImage":"https://example.com/i.webp"}}
+        """
+        let dto = try JSONDecoder().decode(MessageDTO.self, from: Data(json.utf8))
+        #expect(dto.replyDetails?.uid?.value == 712_539)
+        #expect(dto.replyDetails?.firstImage == "https://example.com/i.webp")
+    }
+}
