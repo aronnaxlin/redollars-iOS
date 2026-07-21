@@ -9,6 +9,9 @@ enum WsEvent: Sendable {
     case onlineCount(Int)
     case typingStart(TypingUser)
     case typingStop(TypingUser)
+    /// 消息被撤回。后端 `deleteMessage` 把该行置 `is_deleted=TRUE`、正文清空，
+    /// 并广播 `{type:"message_delete", payload:{id}}`（只带 id，不重发消息体）。
+    case messageDeleted(id: Int64)
     case pong
     /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
     case unhandled(type: String, raw: String)
@@ -40,6 +43,12 @@ enum WsEventDecoder {
         let count: Int
     }
 
+    /// ⚠️ id 挂在 `payload` 下（与 `new_messages` 同构）。用 `FlexInt64` 容错数字/字符串两种形态。
+    private struct MessageDeleteFrame: Decodable {
+        struct Payload: Decodable { let id: FlexInt64 }
+        let payload: Payload
+    }
+
     private struct TypingFrame: Decodable {
         struct User: Decodable {
             let uid: String?
@@ -62,6 +71,10 @@ enum WsEventDecoder {
         case "online_count_update":
             let frame = try decoder.decode(OnlineCountFrame.self, from: data)
             return .onlineCount(frame.count)
+
+        case "message_delete":
+            let frame = try decoder.decode(MessageDeleteFrame.self, from: data)
+            return .messageDeleted(id: frame.payload.id.value)
 
         case "typing_start", "typing_stop":
             let frame = try? decoder.decode(TypingFrame.self, from: data)

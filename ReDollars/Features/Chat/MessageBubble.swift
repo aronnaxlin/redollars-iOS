@@ -86,16 +86,41 @@ struct MessageBubble: View {
         }
     }
 
+    @ViewBuilder
     private var bubble: some View {
-        // Phase 1 只渲染纯文本；BBCode 富文本管线是 Phase 2 的范围
-        Text(message.message)
-            .font(.body)
-            .foregroundStyle(isOutgoing ? .white : .primary)
-            .padding(.leading, isOutgoing ? 12 : 17)
-            .padding(.trailing, isOutgoing ? 17 : 12)
-            .padding(.vertical, 7)
-            .background(bubbleBackground, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
-            .textSelection(.enabled)
+        // 已撤回：不解析正文（后端已清空），显示灰底斜体墓碑，与 preact `.text-content.deleted` 一致。
+        if message.isDeleted == true {
+            Text("此消息已撤回")
+                .font(.footnote)
+                .italic()
+                .foregroundStyle(.secondary)
+                .padding(.leading, isOutgoing ? 12 : 17)
+                .padding(.trailing, isOutgoing ? 17 : 12)
+                .padding(.vertical, 7)
+                .background(.fill.quaternary, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
+        } else {
+            contentBubble
+        }
+    }
+
+    @ViewBuilder
+    private var contentBubble: some View {
+        // 解析结果走缓存（同串记忆化），并**一次取用** —— 之前 blocks/isMediaOnly/bubble
+        // 各算一遍，等于每次 body 重算解析 3 遍。
+        let blocks = BBCodeCache.shared.blocks(for: message.message)
+        let isMediaOnly = !blocks.isEmpty && blocks.allSatisfy(MessageContent.isMediaBlock)
+        let content = MessageContent(blocks: blocks, isOutgoing: isOutgoing)
+
+        if isMediaOnly {
+            content   // 无气泡底
+        } else {
+            content
+                .foregroundStyle(isOutgoing ? .white : .primary)
+                .padding(.leading, isOutgoing ? 12 : 17)
+                .padding(.trailing, isOutgoing ? 17 : 12)
+                .padding(.vertical, 7)
+                .background(bubbleBackground, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
+        }
     }
 
     /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。

@@ -34,11 +34,15 @@
 ## UI 技术路线
 
 - **SwiftUI-first**：所有 UI 一律用 SwiftUI 实现，不新建 UIKit ViewController/View。
-- 目前唯一被批准的 UIKit 桥接例外：`WKWebView`（Bangumi 登录 + 同源发帖桥 + rymk-auth popup），通过 `UIViewRepresentable` 包装，且逻辑收敛在 `WebBridge/` 目录内。
+- 已批准的 UIKit 桥接例外（各自 `UIViewRepresentable` 包装、逻辑收敛在自身文件/目录内）：
+  1. `WKWebView`（Bangumi 登录 + 同源发帖桥 + rymk-auth popup + **Cloudflare 托管质询后主机的视频播放** `WebMediaPlayer`），收敛在 `WebBridge/`。原因：lsky.ry.mk 等媒体主机在 Cloudflare 质询后，AVPlayer/URLSession 无 `cf_clearance` 过不了，只有浏览器引擎能解质询播放。
+  2. **倒置消息列表** `Features/Chat/InvertedMessageList.swift`（包 `UITableView`）。原因：纯 SwiftUI `ScrollView`/`LazyVStack` 的回底靠估算未实例化行高、必然滚不到深处的底，且顶插历史/底来新消息会推动视口造成乱跳——这是 SwiftUI 的固有短板，无原生解。照搬业界最成熟的 SwiftUI 聊天库 `refs/exyte-chat` 的做法：整表 180° transform、行内容再转回、最新消息恒在 `contentOffset.y==0`。**已与用户确认**。
 - 新增任何其他 UIKit 依赖前必须先与用户确认。
 
 ## 其他约定
 
+- **能用原生就用原生**：优先用系统/框架现成能力（SwiftUI 修饰符、QuickLook、AVKit、PhotoKit、PhotosPicker…），不手搓已有成熟实现的东西。手搓前先确认没有原生方案。
+  - **已确认的例外：看大图查看器是自定义 SwiftUI 实现**（`Media/ImageLightbox.swift`）。原因：产品要的是 Photos/Telegram 式体验——工具栏默认显示、点一下隐藏、**拖动图片下滑关闭**。`QLPreviewController`（及 `.quickLookPreview` 修饰符）都**没有拖动下滑关闭**，工具栏自动隐藏也不可控，故此处原生给不了、必须自定义。已与用户确认。
 - Swift 6 strict concurrency 全程开启。
 - 语义不确定时以 `refs/android` 为准（真机验证过）；接口形状以 `refs/backend/src/http/router.ts` 为准。
 - 动手写某模块前先读对应 `skills/<name>/SKILL.md` 的 Common Mistakes 与 Review Checklist。

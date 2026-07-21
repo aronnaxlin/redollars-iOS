@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OSLog
+import UIKit
 import WebKit
 
 /// 常驻的 Bangumi WebView 引擎：承载登录会话，并为 Phase 1 的发帖 JS 桥预留入口。
@@ -58,7 +59,27 @@ final class BangumiWebEngine: NSObject {
 
         webView.navigationDelegate = self
         controller.add(self, name: PostBridge.handlerName)
+        controller.add(self, name: AuthBridge.handlerName)
+
+        // ⚠️ **必须 atDocumentStart**。rymk-auth 回调页用 `window.opener && ...` 保护
+        // 那次 postMessage，晚一步注入判空就已经短路，JWT 被静默丢弃。
+        // `forMainFrameOnly: true` —— 回调页是主框架，子框架不需要也不该拿到这个 shim。
+        //
+        // 注：WKUserScript 无法按 host 限定，脚本自身用 `__rdAuthHook` 做幂等，
+        // 且只有 auth.ry.mk 的回调页会去调 `window.opener.postMessage`，
+        // 落到 bgm.tv 上是惰性的、不产生副作用。
+        controller.addUserScript(
+            WKUserScript(
+                source: AuthBridge.openerShim,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
     }
+
+    /// rymk-auth 的 JWT 送达回调。由 `RymkAuth` 消费。
+    @ObservationIgnored
+    var onAuthMessage: ((AuthBridge.Message) -> Void)?
 
     // MARK: - 发帖
 
@@ -69,6 +90,10 @@ final class BangumiWebEngine: NSObject {
     func postToDollars(_ message: String) async -> PostResult {
         await withCheckedContinuation { continuation in
             postContinuation = continuation
+
+            // 同源 fetch 的前置条件就是「WebView 停在 bgm.tv 域」，
+            // 发帖失败时第一件要确认的就是它 —— 直接记下来，省得靠猜。
+            logger.notice("发帖前 WebView 位置：\(self.currentURL?.absoluteString ?? "nil", privacy: .public)")
 
             // ⚠️ 这里的错误回调**不代表发帖失败** —— async IIFE 返回 Promise，
             // WebKit 序列化不了，会立即回一个 "unsupported type" 错误。
@@ -91,9 +116,26 @@ final class BangumiWebEngine: NSObject {
         }
     }
 
-    /// 确保 WebView 停在 bgm.tv 域下，否则同源 fetch 会失败。
+    /// 确保 WebView **已落定**在 bgm.tv 域下，否则同源 fetch 会失败。
+    ///
+    /// ⚠️ 不能只看 `currentURL` 早退 —— 它**只在 `didFinish` 赋值**，导航在途期间仍是
+    /// 上一页的值。若据此放行，会在 `/dollars` 尚未加载完时就发帖，`fetch` 被进行中的
+    /// 导航打断、抛异常 → `PostBridge` 回 `status:-1`（实测：授权成功紧接着发帖失败）。
+    /// 因此：在途就先等落定；落定后仍不在 bgm.tv 才主动导航。上限几轮，防异常重定向死循环。
     func ensureOnBangumiOrigin() async {
-        if let host = currentURL?.host(), host.contains("bgm.tv") { return }
+        for _ in 0..<5 {
+            if isLoading {
+                await waitForNavigation()
+                continue
+            }
+            if let host = currentURL?.host(), host.contains("bgm.tv") { return }
+            load("/dollars")
+            await waitForNavigation()
+        }
+    }
+
+    /// 等下一次导航结束（成功或失败都会唤醒 —— 见失败委托里也回调 `onNavigationFinished`）。
+    private func waitForNavigation() async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             var resumed = false
             onNavigationFinished = { [weak self] _ in
@@ -102,7 +144,6 @@ final class BangumiWebEngine: NSObject {
                 self?.onNavigationFinished = nil
                 cont.resume()
             }
-            load("/dollars")
         }
     }
 
@@ -193,6 +234,41 @@ final class BangumiWebEngine: NSObject {
 
 extension BangumiWebEngine: WKNavigationDelegate {
 
+    /// 导航 host 白名单：只有 Bangumi 镜像与 rymk-auth 能带着登录 cookie 与 JS 桥加载，
+    /// 其余外域一律交给系统浏览器（对齐安卓 `ALLOWED_NAV_HOSTS`）。
+    /// 否则任意页面都能拿到 `iosPost`/`rymkAuth` 桥与登录态，是真实的安全缺口。
+    private static let allowedNavHosts: Set<String> = ["bgm.tv", "bangumi.tv", "chii.in", "auth.ry.mk"]
+
+    private static func isAllowedNavigation(_ url: URL) -> Bool {
+        // 无 host（about:/data:/blob:）放行 —— 那是 WebKit 内部机制，不涉及外域登录态。
+        guard let host = url.host()?.lowercased() else { return true }
+        return allowedNavHosts.contains(host) || allowedNavHosts.contains { host.hasSuffix(".\($0)") }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        // 只拦**主框架 / 新窗口**导航；子框架（iframe，如登录/OAuth 页里的验证码、分析）放行 ——
+        // 否则整页嵌入的第三方 iframe 会被踢去 Safari，可能弄坏登录流。
+        // `targetFrame == nil` 视为新窗口（target=_blank / window.open），一并拦。
+        let isTopLevel = navigationAction.targetFrame?.isMainFrame ?? true
+        guard let url = navigationAction.request.url,
+              isTopLevel,
+              !Self.isAllowedNavigation(url)
+        else {
+            decisionHandler(.allow)
+            return
+        }
+        // 外域 http(s) 交给系统浏览器；其他 scheme（intent:/tel: 等）直接丢弃（对齐安卓）。
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            UIApplication.shared.open(url)
+        }
+        logger.notice("拦截外域导航：\(url.absoluteString, privacy: .public)")
+        decisionHandler(.cancel)
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         isLoading = true
     }
@@ -207,6 +283,8 @@ extension BangumiWebEngine: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         isLoading = false
         logger.error("导航失败：\(error.localizedDescription, privacy: .public)")
+        // ⚠️ 失败也要唤醒等待者，否则 `ensureOnBangumiOrigin` 的 waiter 会永久挂起。
+        onNavigationFinished?(webView.url)
     }
 
     func webView(
@@ -216,6 +294,7 @@ extension BangumiWebEngine: WKNavigationDelegate {
     ) {
         isLoading = false
         logger.error("导航失败(provisional)：\(error.localizedDescription, privacy: .public)")
+        onNavigationFinished?(webView.url)
     }
 }
 
@@ -229,6 +308,26 @@ extension BangumiWebEngine: WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
+        if message.name == AuthBridge.handlerName {
+            guard let raw = message.body as? String else { return }
+
+            // shim 的自我诊断：它装没装上、有没有被调用，只能靠它自己报
+            if raw.hasPrefix(AuthBridge.diagPrefix) {
+                let text = String(raw.dropFirst(AuthBridge.diagPrefix.count))
+                logger.notice("② [shim] \(text, privacy: .public)")
+                return
+            }
+
+            guard let parsed = AuthBridge.parse(raw) else {
+                // 收到了消息但不是本流程的 —— 页面上什么都可能往 opener 上发。
+                // 印出来便于区分「没收到」和「收到了但形状不对」。
+                logger.notice("② 收到非 rymk_auth 消息，已忽略（前 80 字）：\(String(raw.prefix(80)), privacy: .public)")
+                return
+            }
+            onAuthMessage?(parsed)
+            return
+        }
+
         guard let dict = message.body as? [String: Any],
               dict["kind"] as? String == "postResult" else { return }
 
@@ -236,7 +335,9 @@ extension BangumiWebEngine: WKScriptMessageHandler {
         let body = dict["body"] as? String ?? ""
         let ok = PostBridge.isSuccess(status: status, body: body)
 
-        logger.info("发帖结果 HTTP \(status) ok=\(ok)")
+        // ⚠️ body 必须打出来。status=-1 是 JS 的 catch 分支（fetch 抛异常），
+        // 真正原因只在 body 的 "JS error: ..." 里 —— 只看 status 等于什么都不知道。
+        logger.notice("发帖结果 HTTP \(status, privacy: .public) ok=\(ok, privacy: .public) body=\(String(body.prefix(200)), privacy: .public)")
 
         guard let pending = postContinuation else { return }
         postContinuation = nil

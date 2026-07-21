@@ -30,6 +30,12 @@ enum MessageGrouping {
         let isGroupEnd: Bool
         /// 是否为当前用户发出（决定左右对齐）
         let isOutgoing: Bool
+
+        /// 由消息 id 反推 `Item.id`，供 `ScrollViewProxy.scrollTo` 定位用。
+        /// ⚠️ 必须与 `build(from:currentUID:)` 里消息项的 id 生成方式保持一致。
+        static func messageID(_ messageID: Int64) -> String {
+            String(messageID)
+        }
     }
 
     static func build(from messages: [MessageDTO], currentUID: Int64?) -> [Item] {

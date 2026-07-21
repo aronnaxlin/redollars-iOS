@@ -14,8 +14,26 @@ actor RestClient {
     private let session: URLSession
     private let decoder = JSONDecoder()
 
+    /// rymk-auth 的 JWT。为 nil 时请求匿名发出 —— 读接口本就允许匿名，
+    /// 所以**不能**因为没有 token 就拒绝发请求。
+    private var authToken: String?
+
     init(session: URLSession = .shared) {
         self.session = session
+    }
+
+    /// 更新后端鉴权 token。授权完成、或启动时从 Keychain 恢复后调用。
+    func setAuthToken(_ token: String?) {
+        authToken = token
+        logger.notice("Bearer token \(token == nil ? "已清除" : "已设置", privacy: .public)")
+    }
+
+    /// 给请求挂上 `Authorization`。没有 token 就原样返回 —— 匿名读依然要能跑。
+    private func authorized(_ request: URLRequest) -> URLRequest {
+        guard let authToken else { return request }
+        var authorized = request
+        authorized.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
+        return authorized
     }
 
     // MARK: - 错误
@@ -79,7 +97,7 @@ actor RestClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["uid": uid, "message": message])
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: authorized(request))
         try Self.ensureHTTPOK(response)
         do {
             let envelope = try decoder.decode(ConfirmEnvelope.self, from: data)
@@ -136,7 +154,9 @@ actor RestClient {
         guard let url = components?.url else {
             throw RestError.httpStatus(-1)
         }
-        return try await session.data(from: url)
+        // ⚠️ 从 `session.data(from: url)` 改成走 URLRequest —— 前者没有挂 header 的地方，
+        // Bearer 会被静默丢掉。
+        return try await session.data(for: authorized(URLRequest(url: url)))
     }
 
     private static func ensureHTTPOK(_ response: URLResponse) throws {

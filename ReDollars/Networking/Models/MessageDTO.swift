@@ -90,6 +90,18 @@ extension MessageDTO {
     var isEdited: Bool {
         editedAt != nil
     }
+
+    /// 被撤回：正文清空、`isDeleted` 置真（其余字段原样）。
+    /// 后端 `message_delete` 只带 id、不重发消息体，故本地照此规则就地改。
+    func markingDeleted() -> MessageDTO {
+        MessageDTO(
+            id: id, dbId: dbId, uid: uid, message: "", timestamp: timestamp,
+            bangumiId: bangumiId, nickname: nickname, avatar: avatar, color: color,
+            isHTML: isHTML, kind: kind, replyToID: replyToID, isDeleted: true,
+            editedAt: editedAt, originalContent: originalContent,
+            replyDetails: replyDetails, tempID: tempID
+        )
+    }
 }
 
 /// 逐条解码的数组包装。

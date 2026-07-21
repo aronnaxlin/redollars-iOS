@@ -23,6 +23,10 @@ enum AppConfig {
     static let uploadImage = "https://up.ry.mk/api/upload"
     static let uploadFile = "https://up.ry.mk/api/upload/file"
     static let bmoManifest = "https://bgm.tv/js/lib/bmo/assets/manifest.local.json"
+    /// BMO 部件图与 manifest 都挂在 bgm.tv 本站；bgm.tv 在 Cloudflare 后，非浏览器 UA 会被拒，
+    /// 故抓取时带桌面浏览器 UA（对照 Android `Config.BROWSER_UA`）。
+    static let bmoBase = "https://bgm.tv"
+    static let browserUA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
     // MARK: - 时序
 
@@ -65,5 +69,14 @@ enum AppConfig {
             return URL(string: raw)
         }
         return URL(string: avatarBase + raw)
+    }
+
+    /// 媒体/表情路径归一化。表情是 bgm 相对路径（`/img/smiles/...`），
+    /// 自定义表情与消息图片是完整 URL。
+    static func mediaURL(_ raw: String) -> URL? {
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://") {
+            return URL(string: raw)
+        }
+        return URL(string: bgmHost.absoluteString + raw)
     }
 }

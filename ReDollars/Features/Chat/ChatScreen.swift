@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 聊天主屏。
 ///
@@ -11,18 +13,26 @@ struct ChatScreen: View {
 
     let store: ChatStore
     let session: BangumiSession
+    let rymkAuth: RymkAuth
 
     @State private var draft = ""
-    /// 用户上滑看历史时不强制拉回底部 —— iMessage 的行为
-    @State private var isPinnedToBottom = true
+    /// 每发送成功一次 +1。**只用来触发「回到最新」这一个动作** ——
+    /// 用计数器而不是 Bool，是为了让连发两条也能各自触发一次 onChange。
+    @State private var sendCount = 0
+    /// 每次 +1 命令倒置表回到最新（`setContentOffset(y:0)`）。
+    @State private var jumpToLatestToken = 0
+    /// 每次 +1 命令倒置表跳到 `scrollToMessageID` 那条（提及 / 最早未读复用）。
+    @State private var scrollToMessageToken = 0
+    @State private var scrollToMessageID: String?
+    /// true = 目标置于屏幕顶（最早未读）；false = 居中（提及）。
+    @State private var scrollToMessageAtTop = false
     /// 标题胶囊是否展开显示在线人数
     @State private var isTitleExpanded = false
     @State private var isShowingLogin = false
+    @State private var isShowingRymkAuth = false
     @State private var isShowingSettings = false
     @State private var isSending = false
-
-    /// 直接用 store 缓存好的分组结果 —— **不要在这里重算**（见 ChatStore.displayItems 注释）
-    private var items: [MessageGrouping.Item] { store.displayItems }
+    @State private var isShowingGallery = false
 
     var body: some View {
         // ⚠️ 标题走**系统导航栏**，不要手搓 safeAreaInset。
@@ -32,14 +42,37 @@ struct ChatScreen: View {
         //（实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
         NavigationStack {
             messageList
-                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    ChatComposer(text: $draft, isSending: isSending, uploadToken: rymkAuth.token) { text in
+                        Task {
+                            isSending = true
+                            await store.send(text)
+                            isSending = false
+                            // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
+                            sendCount += 1
+                        }
+                    }
+                }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            isShowingGallery = true
+                        } label: {
+                            Image(systemName: "photo.on.rectangle")
+                        }
+                    }
                     ToolbarItem(placement: .principal) { titleCapsule }
                     ToolbarItem(placement: .topBarTrailing) { accountMenu }
                 }
+                .sheet(isPresented: $isShowingGallery) {
+                    GalleryView(store: store)
+                }
                 .sheet(isPresented: $isShowingLogin) {
                     LoginSheet(session: session)
+                }
+                .sheet(isPresented: $isShowingRymkAuth) {
+                    RymkAuthSheet(auth: rymkAuth, engine: session.engine)
                 }
                 .navigationDestination(isPresented: $isShowingSettings) {
                     SettingsView(session: session)
@@ -124,6 +157,20 @@ struct ChatScreen: View {
                 Label("设置", systemImage: "gearshape")
             }
 
+            // 后端鉴权与 Bangumi 会话彼此独立，因此单列一项。
+            // 前置是 Bangumi 已登录 —— 授权链要经过已登录的 bgm.tv 页面。
+            if session.state.isSignedIn {
+                Button {
+                    guard rymkAuth.beginAuthorization(force: rymkAuth.isAuthorized) else { return }
+                    isShowingRymkAuth = true
+                } label: {
+                    Label(
+                        rymkAuth.isAuthorized ? "重新授权后端" : "授权后端",
+                        systemImage: rymkAuth.isAuthorized ? "checkmark.seal" : "key"
+                    )
+                }
+            }
+
             // 登录 / 退出互斥出现
             if session.state.isSignedIn {
                 Button(role: .destructive) {
@@ -148,41 +195,107 @@ struct ChatScreen: View {
     // MARK: - 列表
 
     private var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    // 顶部哨兵：进入可视区即加载更早的历史。
-                    // 必须等首屏落定后才挂上，否则初次布局就会触发翻页并推走滚动位置。
-                    if store.hasLoadedInitial, !store.hasReachedOldest {
-                        ProgressView()
-                            .padding(.vertical, 12)
-                            .onAppear { Task { await store.loadOlderIfNeeded() } }
-                    }
+        // 倒置 UITableView —— 回底/跟随/翻页全由它在 contentOffset 上精确处理，
+        // 不再有渲染窗口、距离哨兵、反馈循环那套（见 InvertedMessageList 文件注释）。
+        InvertedMessageList(
+            items: store.displayItems,
+            onScroll: { store.updateScrollOffset($0) },
+            onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
+            scrollToLatestToken: jumpToLatestToken,
+            scrollToMessageToken: scrollToMessageToken,
+            scrollToMessageID: scrollToMessageID,
+            scrollToMessageAtTop: scrollToMessageAtTop,
+            row: { row(for: $0) }
+        )
+        .overlay(alignment: .bottomTrailing) {
+            jumpButtons
+                .padding(.trailing, 14)
+                .padding(.bottom, 12)
+        }
+        // 自己发出消息后回到最新。贴底时倒置表已自动跟随；这里覆盖「翻着历史时发送」。
+        // ⚠️ 只认**发送完成**这个边沿，不认输入框内容变化 —— 翻历史时打字不该把人拽回底部。
+        .onChange(of: sendCount) {
+            store.markCaughtUp()
+            jumpToLatestToken += 1
+        }
+    }
 
-                    ForEach(items) { item in
-                        row(for: item)
-                            .id(item.id)
-                    }
+    // MARK: - 右下角跳转按钮（逻辑对照 refs/preact `FloatingUI`，组件全用 SwiftUI 原生）
+
+    @ViewBuilder
+    private var jumpButtons: some View {
+        VStack(spacing: 10) {
+            // 提及按钮在上、回底按钮在下 —— 与 preact 的上下排布一致
+            if !store.mentionJumpList.isEmpty {
+                jumpButton(
+                    icon: "at",
+                    badge: store.mentionJumpList.count,
+                    tint: .accentColor
+                ) {
+                    guard let target = store.consumeNextMention() else { return }
+                    scrollToMessageID = MessageGrouping.Item.messageID(target)
+                    scrollToMessageAtTop = false     // 提及：居中定位
+                    scrollToMessageToken += 1
                 }
-                .padding(.top, 8)
-                // 静止时末条消息与输入栏之间留出呼吸间距。
-                // 这是**内容内边距**，不影响滚动行为 —— 上滑时消息照常滚到输入栏下方。
-                .padding(.bottom, 20)
             }
-            .defaultScrollAnchor(.bottom)
-            // 内容分两批到达（先缓存、后网络），`defaultScrollAnchor` 只在首次布局生效，
-            // 因此首屏落定后必须**显式**贴底一次，否则最新消息会被压在输入栏后面。
-            .onChange(of: store.hasLoadedInitial) { _, done in
-                guard done, let last = items.last else { return }
-                proxy.scrollTo(last.id, anchor: .bottom)
-            }
-            .onChange(of: store.messages.count) {
-                guard isPinnedToBottom, let last = items.last else { return }
-                withAnimation(.easeOut(duration: 0.22)) {
-                    proxy.scrollTo(last.id, anchor: .bottom)
+
+            // ⚠️ 显隐用 `showScrollButton`（带迟滞的 120/60pt），**不是** `isAtBottom`（20pt）。
+            // 两者分开是为了消除临界点抖动导致的闪烁 —— 见 ChatStore.showScrollButton 注释。
+            if store.showScrollButton {
+                jumpButton(
+                    icon: "chevron.down",
+                    badge: store.unreadWhileScrolled,
+                    tint: .secondary
+                ) {
+                    // Telegram 式两段跳：有未读 → 先到最早未读（置顶，往下就是新消息）；
+                    // 消费锚点后保留徽标，下一跳（firstUnreadID 已空）才真正回到最底。
+                    if let firstUnread = store.firstUnreadID {
+                        scrollToMessageID = MessageGrouping.Item.messageID(firstUnread)
+                        scrollToMessageAtTop = true
+                        scrollToMessageToken += 1
+                        store.consumeFirstUnread()
+                    } else {
+                        store.markCaughtUp()
+                        jumpToLatestToken += 1
+                    }
                 }
             }
         }
+        .animation(.snappy(duration: 0.22), value: store.showScrollButton)
+        .animation(.snappy(duration: 0.22), value: store.mentionJumpList.count)
+    }
+
+    /// 圆形浮动按钮 + 右上角计数气泡。`badge` 为 0 时不显示气泡。
+    private func jumpButton(
+        icon: String,
+        badge: Int,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 38, height: 38)
+                .floatingSurface(in: .circle, interactive: true)
+                // ⚠️ 保证整块 38pt 圆都可点 —— 否则命中区可能只有 SF Symbol 那一小块玻璃，
+                // 稍偏就点空（用户报「很大概率点了没反应」的疑因之一）。
+                .contentShape(.circle)
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.tint, in: .capsule)
+                            .fixedSize()
+                            .offset(x: 6, y: -4)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .transition(.scale.combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -206,15 +319,92 @@ struct ChatScreen: View {
         }
     }
 
-    // MARK: - 输入栏（浮动）
+}
 
-    private var composer: some View {
+// MARK: - 输入栏（浮动）
+
+/// 输入栏。
+///
+/// ⚠️ **必须是独立的 View struct，不能写成 ChatScreen 的计算属性。**
+/// 消息列表每来一条新消息都会重算 `ChatScreen.body`；作为计算属性时输入栏
+/// 被裹在同一次求值里跟着重建，正在输入的文字随时可能被打断。
+/// 独立 struct 让 SwiftUI 能在入参未变时整体跳过它 —— 这也是正规 IM
+/// （微信 / Telegram / iMessage）把输入栏做成独立组件的原因。
+private struct ChatComposer: View {
+
+    @Binding var text: String
+    let isSending: Bool
+    /// 图片上传用的后端 Bearer JWT（来自 rymk-auth 授权）。未授权时图片上传会被服务器拒。
+    let uploadToken: String?
+    let onSend: (String) -> Void
+
+    private let uploadApi = UploadApi()
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showPhotosPicker = false
+    @State private var showFileImporter = false
+    @State private var uploadStatus: String?
+    @State private var recorder = VoiceRecorder()
+
+    /// 有没有可发送的内容。**trim 后判空** —— 纯空格不算，不切发送键。
+    private var canSend: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if let uploadStatus {
+                Text(uploadStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .transition(.opacity)
+            }
+            if recorder.isRecording {
+                recordingBar
+            } else {
+                composerRow
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        // ⚠️ 同样**不加容器背景** —— 输入栏是浮动控件，不是挡板
+        // 相册选择：多选图片**或视频**。图片走图片通道（需 Bearer），视频走文件通道。
+        .photosPicker(isPresented: $showPhotosPicker, selection: $photoItems,
+                      maxSelectionCount: 9, matching: .any(of: [.images, .videos]))
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            photoItems = []
+            Task { await attachPhotos(picked) }
+        }
+        // 视频 / 文件：走无鉴权的文件上传通道。
+        .fileImporter(isPresented: $showFileImporter,
+                      allowedContentTypes: [.movie, .audio, .data],
+                      allowsMultipleSelection: false) { result in
+            if case let .success(urls) = result, let url = urls.first {
+                Task { await attachFile(url) }
+            }
+        }
+    }
+
+    private var composerRow: some View {
         FloatingGroup(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
-                // 胶囊**外**的独立圆钮。
-                // `.buttonStyle(.plain)` 必须有，否则 Button 会给图标染上 tint 变蓝。
-                Button {
-                    // TODO: 附件（相册 / 拍照 / 文件），Phase 2
+                // 胶囊**外**的独立圆钮。附件菜单：图片走相册、视频/文件走文件选择器。
+                Menu {
+                    Button {
+                        showPhotosPicker = true
+                    } label: {
+                        // 相册含图片与视频，故不叫「图片」
+                        Label("从相册上传", systemImage: "photo.on.rectangle")
+                    }
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("从文件上传", systemImage: "folder")
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 20, weight: .medium))
@@ -225,66 +415,233 @@ struct ChatScreen: View {
                 .buttonStyle(.plain)
 
                 HStack(alignment: .bottom, spacing: 4) {
-                    TextField("消息", text: $draft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...5)
-                        .padding(.vertical, 8)
-                        .disabled(isSending)
+                    // ⚠️ 不能用 SwiftUI 的 TextField —— 它不把输入法未提交的文本
+                    // 写进绑定，中文输入时发送键不出现。详见 ChatInputTextView 的文件注释。
+                    ChatInputTextView(
+                        text: $text,
+                        isEnabled: !isSending,
+                        maxLines: 5
+                    )
+                    .overlay(alignment: .leading) {
+                        if text.isEmpty {
+                            Text("消息")
+                                .foregroundStyle(.secondary)
+                                .allowsHitTesting(false)
+                        }
+                    }
 
-                    // ⚠️ 固定尺寸的**稳定插槽**：只切换内容，不改变 HStack 的子视图结构。
-                    // 早期直接用 `if hasDraft { Button } else { Image }` 会让兄弟结构变化，
-                    // TextField 被重新识别，导致清空 draft 的绑定更新被丢掉
-                    //（表现为：消息已发出，但文本仍留在输入框）。
-                    //
-                    // 固定高度也是垂直居中的前提：单行时文本中心在距底 19pt，
+                    // 固定高度是垂直居中的前提：单行时文本中心在距底 19pt，
                     // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
-                    actionSlot
+                    actionButton
                         .frame(width: 30, height: 30)
                         .padding(.trailing, 3)
                         .padding(.bottom, 4)
                 }
                 .padding(.leading, 15)
                 .padding(.trailing, 5)
-                .floatingSurface(in: .capsule)
-                .animation(.snappy(duration: 0.2), value: hasDraft)
+                // ⚠️ **不能用 `.capsule`**（Telegram 也不用）。胶囊的圆角半径恒为高度的一半：
+                // 单行时高 36、半径 18 看着正常，长到 5 行时高 ~120、半径变成 60，
+                // 左上角的弧线把填充区推向右侧，文字直接落到填充区外面去。
+                // 固定半径的圆角矩形长高时圆角不变；单行时 36 高配 18 半径，
+                // 外观与胶囊一致，所以单行观感没有任何损失。
+                .floatingSurface(in: .rect(cornerRadius: 18, style: .continuous))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-        // ⚠️ 同样**不加容器背景** —— 输入栏是浮动控件，不是挡板
     }
 
-    /// 右侧动作图标：空文本时波形，有文本时发送。
-    @ViewBuilder
-    private var actionSlot: some View {
-        if hasDraft {
+    // MARK: - 语音录制
+
+    /// 录音条：红点 + 计时 + 取消（X）/ 停止发送（✔）。停止即上传。
+    private var recordingBar: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(.red)
+                .frame(width: 10, height: 10)
+                .symbolEffect(.pulse)
+            Text("录音中 \(timeString(recorder.seconds))")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            Spacer()
             Button {
-                let text = draft
-                draft = ""
-                Task {
-                    isSending = true
-                    await store.send(text)
-                    isSending = false
-                }
+                recorder.cancel()
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.white, .tint)
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 36)
+                    .floatingSurface(in: .circle, interactive: true)
             }
             .buttonStyle(.plain)
-            .disabled(isSending)
-            .transition(.scale.combined(with: .opacity))
+            Button {
+                guard let url = recorder.stop() else { return }
+                Task { await uploadVoice(url) }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(.tint, in: .circle)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .floatingSurface(in: .rect(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 10)
+    }
+
+    private func timeString(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    /// 上传录好的语音（走无鉴权文件通道），成功后追加 `[audio]url[/audio]`。
+    private func uploadVoice(_ url: URL) async {
+        withAnimation { uploadStatus = "上传语音…" }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let data = try? Data(contentsOf: url) else {
+            withAnimation { uploadStatus = "读取录音失败" }
+            return
+        }
+        let result = await uploadApi.uploadFile(
+            data: data, fileName: url.lastPathComponent, contentType: "audio/m4a")
+        if let uploaded = result.url {
+            insert("[audio]\(uploaded)[/audio]")
+            withAnimation { uploadStatus = "语音已附加" }
+            clearStatusSoon()
         } else {
-            Image(systemName: "waveform")
-                .font(.system(size: 18))
-                .foregroundStyle(.secondary)
-                .transition(.scale.combined(with: .opacity))
+            withAnimation { uploadStatus = "上传失败：\(result.error ?? "未知错误")" }
         }
     }
 
-    private var hasDraft: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    // MARK: - 附件上传
+
+    /// 上传相册选中项（图片或视频）。图片走图片通道拼 `[img]`，视频走文件通道拼 `[video]`。
+    private func attachPhotos(_ items: [PhotosPickerItem]) async {
+        for (i, item) in items.enumerated() {
+            withAnimation { uploadStatus = "上传 \(i + 1)/\(items.count)…" }
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                withAnimation { uploadStatus = "读取失败" }
+                continue
+            }
+            let type = item.supportedContentTypes.first
+            let isVideo = type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true
+
+            let result: UploadResult
+            let tag: String
+            if isVideo {
+                let ext = type?.preferredFilenameExtension ?? "mp4"
+                let mime = type?.preferredMIMEType ?? "video/mp4"
+                result = await uploadApi.uploadFile(data: data, fileName: "video.\(ext)", contentType: mime)
+                tag = result.url.map { "[video]\($0)[/video]" } ?? ""
+            } else {
+                result = await uploadApi.uploadImage(
+                    data: data, fileName: "image.jpg", contentType: "image/jpeg", token: uploadToken)
+                tag = result.url.map { "[img]\($0)[/img]" } ?? ""
+            }
+
+            if !tag.isEmpty {
+                insert(tag)
+            } else {
+                withAnimation { uploadStatus = "上传失败：\(result.error ?? "未知错误")" }
+                return
+            }
+        }
+        withAnimation { uploadStatus = items.count > 1 ? "已附 \(items.count) 项" : "已附加" }
+        clearStatusSoon()
+    }
+
+    /// 上传视频/文件：图片走图片通道、其余走文件通道，按 mime 拼对应 BBCode。
+    private func attachFile(_ url: URL) async {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+
+        withAnimation { uploadStatus = "上传中…" }
+        guard let data = try? Data(contentsOf: url) else {
+            withAnimation { uploadStatus = "读取文件失败" }
+            return
+        }
+        let name = url.lastPathComponent
+        let type = UTType(filenameExtension: url.pathExtension)
+        let mime = type?.preferredMIMEType ?? "application/octet-stream"
+
+        let result: UploadResult
+        let tag: (String) -> String
+        if type?.conforms(to: .image) == true {
+            result = await uploadApi.uploadImage(data: data, fileName: name, contentType: mime, token: uploadToken)
+            tag = { "[img]\($0)[/img]" }
+        } else if type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true {
+            result = await uploadApi.uploadFile(data: data, fileName: name, contentType: mime)
+            tag = { "[video]\($0)[/video]" }
+        } else if type?.conforms(to: .audio) == true {
+            result = await uploadApi.uploadFile(data: data, fileName: name, contentType: mime)
+            tag = { "[audio]\($0)[/audio]" }
+        } else {
+            result = await uploadApi.uploadFile(data: data, fileName: name, contentType: mime)
+            tag = { "[file=\(name)]\($0)[/file]" }
+        }
+
+        if let uploaded = result.url {
+            insert(tag(uploaded))
+            withAnimation { uploadStatus = "文件已附加" }
+            clearStatusSoon()
+        } else {
+            withAnimation { uploadStatus = "上传失败：\(result.error ?? "未知错误")" }
+        }
+    }
+
+    /// 把 BBCode 片段追加进草稿（前面按需补一个空格分隔）。
+    private func insert(_ snippet: String) {
+        if text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") {
+            text += snippet
+        } else {
+            text += " " + snippet
+        }
+    }
+
+    private func clearStatusSoon() {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            withAnimation { uploadStatus = nil }
+        }
+    }
+
+    /// 右侧动作按钮：空文本时**麦克风（按下开始录语音）**，有内容时发送。
+    ///
+    /// ⚠️ **永远是同一个 Button，只换里面的 Image。**
+    /// 绝对不要写成 `if canSend { Button } else { Image }` —— 那会让 HStack 第二个
+    /// 子节点的**结构标识**在两种类型间跳变，SwiftUI 连带重新识别兄弟节点，
+    /// 把紧邻的 `TextField(axis: .vertical)` 一起重建，输入法里尚未上屏的文字直接丢失。
+    /// 症状是「打字打一半图标跳回语音」+「收起键盘输入框清空」。
+    /// 固定 `.frame` 只稳住尺寸，**稳不住标识**，别被它误导。
+    private var actionButton: some View {
+        Button {
+            if canSend {
+                let outgoing = text
+                text = ""
+                onSend(outgoing)
+            } else {
+                // 空文本 → 麦克风即语音入口（与微信/Telegram 一致，不再塞在「+」里）。
+                Task {
+                    if !(await recorder.start()) {
+                        withAnimation { uploadStatus = "麦克风权限被拒" }
+                        clearStatusSoon()
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: canSend ? "arrow.up.circle.fill" : "mic.fill")
+                .font(.system(size: canSend ? 28 : 20))
+                // 两种状态样式不同，但**不能**用 if 分支切修饰符（同样会造分支节点）。
+                // 统一走 palette：波形是单色符号，第二个样式对它无副作用。
+                .foregroundStyle(
+                    canSend ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary),
+                    AnyShapeStyle(.tint)
+                )
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .disabled(isSending)
+        .animation(.snappy(duration: 0.2), value: canSend)
     }
 }
 

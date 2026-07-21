@@ -5,7 +5,14 @@
 
 **状态图例**：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞 · `[-]` 已放弃/不做
 
-**最后更新**：2026-07-20 · **当前阶段**：**Phase 1 完成** ✅ —— 下一步 Phase 2（前置：rymk-auth 授权）
+**最后更新**：2026-07-22 · **当前阶段**：**Phase 2 进行中** —— rymk-auth 授权 + Bearer 已通；
+BBCode 解析/渲染 + 图片查看器（GIF/看大图/保存）已上真机；已修发帖导航竞态、补 WebView host 白名单；
+回底/乱跳彻底重做为**倒置 UITableView**（参考 refs/exyte-chat，UIKit 例外②，真机初步确认 OK）。
+Phase 2 富媒体一批（BMO 表情、图片墙+分页、上传含图片/相册视频/文件/语音、渲染缓存）+
+撤回消息接收展示，**均已实现并编译通过**。视频因媒体主机 Cloudflare 托管质询，改用 WKWebView
+全屏播放（例外①扩展，真机确认可播）；媒体请求统一带浏览器 UA。
+> ⚠️ **2026-07-22 存档点：以上富媒体+撤回一批尚未逐项真机验证**，用户择日统一测。
+下一步：真机验收 Phase 2 全部功能（含撤回），补「主动撤回自己消息」入口，再进 Phase 3。
 
 > 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立。
 >
@@ -411,6 +418,84 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
       后端字段随时可能增减（`edited_at` 已吃过亏），逐字段会把每次协议漂移
       变成一次 SwiftData 迁移；存 payload 则解码集中在 `MessageDTO` 一处
 - [x] 消息列表 UI（头像/昵称/时间/颜色）—— iMessage 式排版，对照真机截图校准
+      - [x] 下滑收键盘（2026-07-20）：输入栏挂在 `safeAreaInset` 上、不在 `ScrollView` 内，
+            `scrollDismissesKeyboard` 的默认值 `.automatic` 关联不到这个滚动区，
+            键盘一直不收。必须**显式**写 `.scrollDismissesKeyboard(.interactively)`。
+            → 约束：凡是「输入控件在 safeAreaInset / overlay 里」的屏，都要显式声明该修饰符。
+      - [x] 输入栏抽成独立 `ChatComposer`（2026-07-20）—— 修掉两个同源 bug：
+            「打字打一半发送键跳回语音」+「收起键盘输入的文字消失」。
+            **根因**：`actionSlot` 用 `if hasDraft { Button } else { Image }`，
+            HStack 第二个子节点在两种类型间跳变 → SwiftUI 重新识别兄弟节点 →
+            紧邻的 `TextField(axis: .vertical)` 被重建 → 输入法未上屏的文字丢失
+            → 丢字又让 `hasDraft` 翻回 false，图标跳回语音，自我强化。
+            ⚠️ 旧注释声称固定 `.frame` 已避开此问题 —— **错的**，
+            固定 frame 只稳尺寸，稳不住结构标识。
+            **解法**：① 输入栏改独立 View struct，不再是 ChatScreen 计算属性
+            （消息列表刷新不再连带重建输入栏）；② 永远同一个 Button，只换里面的
+            Image，样式差异走 `AnyShapeStyle` palette 而非 if 分支。
+      - [x] **`ChatInputTextView`（UIKit 桥接，第 2 个被批准的例外）**（2026-07-20）：
+            SwiftUI 的 `TextField`/`TextEditor` **不把输入法未提交的 marked text 写进绑定**，
+            中文拼音组字期间 `text` 恒为空 → 发送键不出现 / 打到一半跳回语音。
+            实测确认：输入框肉眼有「多多少少」，`text.count` 显示 0。
+            SwiftUI 层无解，照 Telegram `ChatInputTextView` 的做法包 `UITextView`。
+            ⚠️ **读写不对称，改这个文件前必读**：
+            读（`textViewDidChange`→绑定）**不判** `markedTextRange`，组字文本也要同步，
+            否则退化回原 bug；写（绑定→`UITextView`）**必须判** `markedTextRange == nil`，
+            组字期间回写会打断输入法。
+            ⚠️ 高度**必须走 `sizeThatFits(_:uiView:context:)`**，不要改回「手动回传高度」：
+            手动方案只在文字变化时用当时的 `bounds.width` 量，首次布局宽度≈0 →
+            一行字被算成多行、高度顶满上限，之后宽度就位却无重算时机，错误高度卡死
+            （实测：胶囊撑到 5 行高、里面只有一行字）。`sizeThatFits` 由 SwiftUI
+            带确定宽度来问，宽度变化自动重问，也不必异步写 state。
+            `isScrollEnabled` 常开，靠 `sizeThatFits` 钳高度，不要按内容开关它。
+            ⚠️ 输入胶囊的形状**不能用 `.capsule`**：胶囊圆角恒为高度一半，
+            多行时（高 ~120）半径变成 60，左上角弧线把填充区推向右侧，文字落到填充区外。
+            改用 `.rect(cornerRadius: 18, style: .continuous)` —— 单行 36 高配 18 半径，
+            外观与胶囊一致，多行时圆角不再膨胀。
+- [x] **翻阅历史时的新消息跳转**（2026-07-20，逻辑对照 `refs/preact`）：
+      - 贴底判定：`ScrollBottomTracker.swift`，底部哨兵 + `GeometryReader`/`PreferenceKey`
+        上报「距底距离」，阈值 50pt（对齐 preact 的 `scrollHeight-scrollTop-clientHeight<50`）。
+        ⚠️ **不能用哨兵的 `onAppear`/`onDisappear` 写 state** —— 那是在布局过程中写，
+        交互式收键盘时安全区逐帧变化会反复触发 body 重算，把 `UITextView` 打散、
+        输入的文字消失（已踩过，见上）。preference 是 SwiftUI 为此提供的正规通道。
+        默认值取 `.infinity`：哨兵未参与布局时一律当作「不在底部」，宁可少滚。
+      - 未读/提及累计在 `ChatStore`：`unreadWhileScrolled`、`mentionJumpList`，
+        `isAtBottom` 的 `didSet` 一回底就清零。提及靠**本地扫正文** `[user=<uid>]` 判定
+        （BBCode 形态见 preact `utils/mentions.ts`），不依赖通知接口 —— iOS 侧尚未接通知。
+      - 右下角两枚原生 SwiftUI 圆钮：`at`（提及，带队列计数）/ `chevron.down`（回底，带未读数）。
+      - **编辑不打扰、发送才归位**：回到最新只挂在 `sendCount` 这个「发送完成」边沿上，
+        不挂输入框内容变化 —— 翻历史时打字、输入框长高都不该把人拽回底部。
+      - ⚠️ 底部锚点必须放在 `LazyVStack` **外面**（外层非惰性 `VStack`）：
+        放里面时翻到上方它不会被实例化，`proxy.scrollTo` 找不到目标静默失败
+        （实测：按钮出现但点击无反应）。锚点 id 固定，不要改回滚 `items.last`。
+- [~] **回底/乱跳彻底重做 → 倒置 UITableView**（2026-07-21，参考 refs/exyte-chat，已装真机待确认）：
+      修用户报的四点——「显隐闪烁」「跳转卡/不跟手」「点了回不到最新（翻得越深越不行）」
+      「手动上翻消息乱跳」。
+      **根因（架构级）**：纯 SwiftUI `ScrollView`/`LazyVStack` 干聊天有固有短板：`scrollTo` 靠估算
+      未实例化行高一步跳，深翻必然滚不到底；顶插历史 / 底来新消息会推动当前视口 → 乱跳。
+      渲染窗口 + 距离哨兵 + 反馈闭环那套是在跟 SwiftUI 死磕，治标不治本。
+      **对策**：换 **倒置 `UITableView`**（`Features/Chat/InvertedMessageList.swift`，UIKit 例外②，
+      已记入 CLAUDE.md）。整表 `transform=rotate(π)`、每行 `rotationEffect(180°)` 转正，最新消息恒在
+      `contentOffset.y==0`：
+      ① 回底 = `setContentOffset(y:0)`，硬边界必达，不再估算。**卡/不跟手/回不到** 一并消失。
+      ② 新消息插 row0（内容顶端）、翻页插高 index（内容底端），都在视口外 → **乱跳消失**；
+         非贴底时再用「锚定顶端可见行、更新后按同一相对位置还原偏移」双保险。
+      ③ 贴底判定 = `contentOffset.y<=20`（对照 exyte `<=0`）；按钮显隐仍双阈值迟滞 120/60pt。
+      - 删除：`stickToBottom`/`beginJumpToLatest`/`updateScrollDistance`/`logGeometry` 等整套，
+        `ScrollBottomTracker.swift` 整文件，`ChatScreen` 的渲染窗口切片与反馈循环。
+        新增 `ChatStore.updateScrollOffset(_:)`（贴底 + 按钮显隐两态收敛）。
+      - refs 里新增 `refs/exyte-chat`（业界最成熟 SwiftUI 聊天库，其 `UIList` 即此法）。
+      - ⚠️ 待真机确认项：贴底来新消息的自动跟随是否顺、深翻回底是否秒到、上翻是否稳、
+        提及跳转（`scrollToRow(.middle)`）是否命中、键盘交互收起是否正常、内容是否被浮动输入栏遮挡。
+- [~] **滚动卡顿**（2026-07-20 首报 → 2026-07-21 做了一轮确定性修复，待真机复评）：
+      已修的是**确定的重复工作**（非猜测滚动机制）：
+      ① 富文本解析缓存 `BBCodeCache`（同串记忆化）+ `MessageBubble` 一次取用 ——
+         此前 blocks/isMediaOnly/bubble 各解析一遍，**每次 body 重算解析 3 遍**。
+      ② `VideoBlock` 的 `AVPlayer` 改 `@State` 懒建 —— 此前每次 body 都新建播放器。
+      ③ `AnimatedImageView.updateUIView` 同图不重设 —— 免得滚动每帧打断重启 GIF。
+      → **仍待真机复评**：若还卡，再上 Instruments（Animation Hitches / Time Profiler）
+        定位残余来源（候选：外层 `GeometryReader`+preference 每帧重算、按钮 glass 合成、
+        含表情消息的 `FlowLayout` 子视图数）。不凭猜改滚动机制本身。
 - [x] `BangumiWebView` + 发帖 JS 桥
 - [-] rymk-auth JWT 登录流 + Keychain 存储 —— **移至 Phase 2 前置**（Phase 1 不需要：
       读走匿名、发帖走 cookie 同源）
@@ -458,22 +543,132 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 `CHOBITS_UID` 的 bgm.tv 页面（`/oauth/authorize`），**会二次触发登录检测** →
 重新 mint nonce → 回来的 JWT 因 state 不匹配被拒。必须判断「同一 uid 已有请求在途则忽略」。
 
-- [ ] `Auth/RymkAuth.swift`：start URL 构造、nonce 校验、JWT 存 Keychain
-- [ ] `WebBridge` 注入 `window.opener` shim 接 postMessage
-- [ ] 流程结束后导航回 bgm.tv
-- [ ] 在途保护（同 uid 重复触发时忽略）
+- [x] `Auth/RymkAuth.swift`：start URL 构造、nonce 校验、JWT 存 Keychain
+      **端到端验证通过**（2026-07-20，模拟器读 os_log 逐步核验）：
+      ① 发起 → ② shim 装载于 auth.ry.mk → ② opener.postMessage 被调用(724B)
+      → ③ state 与 nonce 一致 → ④ Keychain 回读成功、JWT 合法且未过期
+      → ⑤ 导航回 bgm.tv → 发帖 HTTP 200 `{"status":"ok"}`
+      ⚠️ 载荷只解出 `exp`，`sub`/`uid`/`client`/`iss` 均不在其中 ——
+      **尚未从 JWT 本身确认它绑定哪个用户**，待接 Bearer 后由后端回执确认。
+- [x] `WebBridge` 注入 `window.opener` shim 接 postMessage —— `AuthBridge.swift`
+      ⚠️ 必须 `atDocumentStart`：回调页用 `window.opener && ...` 保护那次 postMessage，
+      晚一步注入判空就短路，JWT 被静默丢弃。
+      ⚠️ 用 `defineProperty` 的 getter 而非裸赋值 —— 页面可能先跑 `window.opener = null`。
+- [x] 流程结束后导航回 bgm.tv —— `RymkAuthSheet` 在 `handle` 成功后 `load("/dollars")`
+- [x] 在途保护（同 uid 重复触发时忽略）—— `pendingNonce != nil` 即拒绝重复发起
+      实测有效：授权链中途确实又经过 bgm.tv（日志可见二次装载 shim），nonce 未被重 mint
+- [x] **`ensureOnBangumiOrigin()` 导航在途竞态**（2026-07-21 修复，待真机复现验证）：
+      原缺陷：靠 `currentURL?.host` 早退，而 `currentURL` 只在 `didFinish` 赋值 ——
+      导航在途期间它仍是上一页的值，于是页面尚未落地就放行发帖，`fetch` 被打断 → `-1`。
+      **改法**：改成**等落定再判**的循环 —— `isLoading` 时先 `waitForNavigation()`，
+      落定后仍不在 bgm.tv 才主动 `load("/dollars")`，上限 5 轮防异常重定向死循环。
+      并让 `didFail` / `didFailProvisionalNavigation` 也回调 `onNavigationFinished`，
+      否则加载失败时 waiter 永久挂起。
+      → 待验证：真机上「授权后端 → 立刻发帖」不再 `-1`。
+- [x] `Auth/KeychainStore.swift`：JWT 持久化。
+      `kSecAttrAccessibleAfterFirstUnlock`（锁屏下也要可读，推送注册会用）
+- [ ] **待验证**：真机走通「授权后端」菜单 → OAuth → JWT 入库 → 导航回 bgm.tv 后发帖仍正常
+- [x] 把 JWT 接到后端请求的 `Authorization: Bearer`（2026-07-20）：
+      `RestClient.setAuthToken` + `authorized(_:)`；`request()` 从 `data(from:)` 改走
+      `URLRequest` 才挂得上 header。`ChatStore.applyAuthToken` 设置后即用 `auth/me` 自检。
+      **模拟器实测：`[store] 后端鉴权校验：通过`**（后端接受该 token）。
+      顺带修 `ChatStore` 曾建两个 `RestClient` 实例、token 只设其一的 bug。
+
+#### 发现的既有缺口（非本次引入）
+
+- [x] iOS 侧 WebView **导航 host 白名单**（2026-07-21）：补了 `decidePolicyFor`，
+      对齐安卓 `ALLOWED_NAV_HOSTS`（bgm.tv / bangumi.tv / chii.in / auth.ry.mk，含子域）。
+      外域主框架/新窗口 http(s) 交系统浏览器、其他 scheme 丢弃；**子框架 iframe 放行**
+      （否则登录/OAuth 页里的第三方 iframe 会被踢去 Safari 弄坏流程）。
+      → 待验证：真机上登录/授权流仍正常、消息里外链点开走 Safari。
 
 
 
-- [ ] BBCode 解析层（纯函数 + golden test）
-- [ ] 行内渲染：样式、链接、`[user]` 提及、smilies
-- [ ] 块级渲染：`[img]`、`[video]`、`[audio]`、`[code]`、`[quote]`
-- [ ] `[mask]` 剧透条
-- [ ] BMO emoji（移植 BmoCodec + manifest 加载，注意浏览器 UA）
-- [ ] 图片 lightbox + 手势
-- [ ] 媒体画廊 sheet
-- [ ] 上传：相册/拍照/文件（优先走后端 `/upload*`，见材料 B2）
-- [ ] 渲染缓存与滚动性能（NSCache + LazyVStack）
+- [x] BBCode 解析层（纯函数 + golden test）（2026-07-21）
+      产出**节点树**（`BBBlock`/`BBInline`）而非 HTML —— 媒体交给 SwiftUI 原生渲染。
+      语义对照 preact `bbcode.ts`：code 受保护不解析、引用内媒体降级成占位文字、
+      `[mask][img]` 遮罩图特例、连续图片成网格、样式就近配对（非括号平衡）。
+      实现用递归扫描而非多趟正则（`BBCodeParser` + `Smilies` 表情码表）。
+      28 个 golden test 全通过（总数 55→84）。
+      ⚠️ 暂缺：`(bmoXXX)` 先当普通文字（BMO 是后续独立任务）。
+- [~] 行内渲染：样式、链接、`[user]` 提及、smilies（2026-07-21）
+      `InlineText`：纯文字消息走单个 `Text`（保留整段选择）；**含表情**的消息改走
+      逐行 `FlowLayout`（文字切 token + 表情是独立动图视图，CJK 逐字换行）。
+      链接/提及用 `Text(AttributedString)` 带 `.link` 可点。
+      **真机实测（截图确认）：bgm 表情内联、`[user]` 提及蓝字均正常。**
+      ⚠️ 链接/样式/剧透尚未在真实消息上逐一目测（解析层有单测覆盖）。
+- [~] 块级渲染：`[img]`、`[video]`、`[audio]`、`[code]`、`[quote]`（2026-07-21）
+      `MessageContent`：图片走 `RemoteImage`/`AnimatedImageView`（`ImageLoader` actor
+      缓存 + ImageIO 动图，不用 AsyncImage）；视频 AVKit `VideoPlayer`（`@State` 懒建）；
+      音频紧凑播放行；代码等宽横滚块；引用左竖条 + 递归。**纯媒体消息不套气泡**。
+      图片按真实比例缩放（`RemoteImage` 无固有尺寸，必须显式定 frame），多图统一方块网格。
+      **真机实测：单图/多图比例正常、无气泡底。**
+      ⚠️ video/audio/file/code/quote 已编译，尚未在真实消息上目测。
+      ⚠️ 引用块跳转暂缺（需列表 ScrollViewProxy，与提及跳转同一基础设施）。
+- [~] `[mask]` 剧透条（2026-07-21）
+      文字遮罩：MVP 用等宽块字符遮盖，点整条消息揭开（`SpoilerReveal`）。
+      遮罩图：`MessageImage` 用 `.ultraThinMaterial` 盖住，点一下揭开。
+      ⚠️ 文字遮罩「黑条点开」的精细版、以及与遮罩内链接的点击竞争，待后续。
+- [x] GIF / 动图支持（2026-07-21）：`ImageLoader` 用 ImageIO 解多帧，合成动画 `UIImage`；
+      `AnimatedImageView`（UIImageView 包装）播放。块级图片与行内表情统一走这条路径。
+      行内表情因此改为**流式布局** `FlowLayout`（表情是真视图，可动、可定尺寸）——
+      纯文字消息仍走单 `Text`（保留整段选择），仅含表情时用流式。
+      musume/blake 大表情高度 42→58。GIF 逐帧时序用总时长均摊（近似，够用）。
+      ⚠️ 未在真机确认动画实际播放（静态截图看不出动），待目测。
+- [x] 图片 lightbox + 手势（2026-07-21，真机反复调过）：
+      **先试原生后定案**——`QLPreviewController` 与 `.quickLookPreview` 修饰符都试过：
+      前者嵌 `fullScreenCover` 拿不到关闭栏、后者在滚动列表单元里呈现层级不稳（关闭键一闪）；
+      且**两者都没有「拖动图片下滑关闭」**，工具栏自动隐藏也不可控。故看图器**自定义**
+      （`ImageLightbox`，已在 CLAUDE.md 记为确认的原生例外）。
+      体验：工具栏默认显示 / 单击切换、双指缩放 + 双击、**下滑关闭**（收尾原地淡出 +
+      关系统消失动画，避免黑底跟滑与卡顿）、下载（走原始文件、保留 GIF）、长按菜单。
+      保存改 PhotoKit（`UIImageWriteToSavedPhotosAlbum` 对动图会静默失败）。
+      媒体权限一次加全：Add / 相册读 / 相机 / 麦克风（project.yml，后三个给发照片预备）。
+- [x] **BMO emoji**（2026-07-21，移植 refs/android `BmoCodec`+`BmoRenderer`，**已编译、装机待测**）：
+      `Media/BmoCodec.swift`：LEB128 varint + zigzag 解码 `(bmoC…)`，manifest 构 compact-id 表。
+      ⚠️ compact id 是表下标、**表序必须与编码端一致** → manifest **保序解析**（顶层类目按 JSON 出现
+      顺序，JSONSerialization 不保序故顶层 key 单独扫原文；类目内 `items` 数组本有序）。
+      `Media/BmoRenderer.swift`：actor，抓部件 PNG（浏览器 UA 过 Cloudflare、磁盘缓存）→
+      `UIGraphicsImageRenderer` 63×63 合成（居中平移/旋转/翻转缩放、像素艺术不插值、逐层 HSL）。
+      解析层 `(bmoC…)` → `BBInline.bmo`；`InlineText` 流式路径渲染 `BmoImage`。旧式 `(bmo_name)` 仍当文字。
+      ⚠️ 待真机确认：表情是否解码正确、渲染位置/颜色是否对（旋转方向、HSL）。
+- [x] **媒体画廊 sheet**（2026-07-21，**已编译、装机待测**）：`Media/GalleryView.swift`。
+      标题栏左上 `photo.on.rectangle` 打开；`ChatStore.galleryImageURLs()` 扫消息正文 `[img]`（新→旧），
+      网格缩略图（RemoteImage）点开进 `ImageLightbox`（经 `GalleryLightbox` 先取缓存解码图）。
+- [x] **上传：相册（图片+视频）/ 文件 / 语音**（2026-07-21，**已编译、装机待测**）：
+      `Networking/UploadApi.swift`（移植 android `UploadApi`）：图片→`/api/upload`（字段 `image`、带 Bearer），
+      其余→`/api/upload/file`（字段 `file`、无鉴权）；响应 URL 归一（{url}/{data:{url}}/{links…} 多形状）。
+      Composer「+」菜单：**图片/视频**走 `PhotosPicker(.any(of:[.images,.videos]))`、**视频/文件**走
+      `fileImporter`、**语音**走 `VoiceRecorder`（AVAudioRecorder 录 m4a → 文件通道）。
+      上传成功按 mime 追加 `[img]/[video]/[audio]/[file=name]` 到草稿，用户照常发送。
+      麦克风用途串已扩到「语音消息 + 视频收音」。
+      ⚠️ 待真机确认：图片上传需先「授权后端」拿 Bearer，否则被拒；视频/语音上传与播放；权限弹窗。
+- [x] **渲染缓存与滚动性能**（2026-07-21）：滚动性能已由**倒置 UITableView**（cell 复用 + 自适应高度）
+      根治，原「NSCache + LazyVStack」前提已不成立。渲染缓存分散在各处已就位：`ImageLoader`（解码图
+      LRU）、`BmoRenderer`（render/parts/table 三级缓存）、`ChatStore.displayItems`（分组结果缓存）。
+      ⚠️ 遗留可选项：BBCode 解析结果目前每个气泡 body 各自 `parse`，可加 `BBCodeCache`（已有文件）复用，
+      非阻塞，留待真机复评滚动手感后按需做。
+- [x] **视频播放：改用 WKWebView 全屏**（2026-07-22，真机确认可播）：
+      **根因**：上传后的视频落在 `lsky.ry.mk/f/…mov`，该主机开 **Cloudflare 托管质询（JS 挑战）**，
+      带不带浏览器 UA 都 403（curl 实证拿回的是挑战 HTML 页）。裸 HTTP 客户端（AVPlayer/URLSession）
+      无 `cf_clearance` 永远过不去；网页端能播是浏览器解了质询。图片能显示是走了未被质询的路径。
+      **对策**：视频消息做成可点卡片 → `WebBridge/WebMediaPlayer.swift`（WKWebView 顶层导航到视频 URL，
+      WebKit 渲 media document 内联播、自动过质询）。属例外①（浏览器引擎）扩展，已记 CLAUDE.md。
+      音频（语音）若同主机同样会被挡，`AudioBlock` 暂仍走 AVPlayer，待真机确认；若不行同法改。
+- [x] **媒体请求统一带浏览器 UA**（2026-07-22）：`ImageLoader`（下载+存盘）、`VideoBlock`/`AudioBlock`
+      的 `AVURLAsset` 用 iOS16+ 官方 `AVURLAssetHTTPUserAgentKey` —— 过 Cloudflare 的 UA 检查层。
+- [x] **用户反馈修正一批**（2026-07-22）：① 语音入口从「+」挪到输入胶囊右侧动作钮（空文本=麦克风，
+      与微信/Telegram 一致）；②「+」文案改「从相册上传 / 从文件上传」（相册含图片+视频）；
+      ③ 相册选择改 `.any(of:[.images,.videos])`，相册里的视频也能选、走 `[video]`；
+      ④ 有表情时字间距变宽 → `FlowLayout` 间距归 0（逐字 token 不再多空隙），表情自带 1.5pt 留白；
+      ⑤ 图片墙分页 → `GalleryView` 直接吃 store、翻到底 `loadOlderIfNeeded` 增补更早图片。
+- [x] **撤回消息（接收 + 展示）**（2026-07-22，编译通过、待真机确认）：
+      后端 `deleteMessage` 置 `is_deleted=TRUE`、清空正文，广播 `{type:"message_delete",payload:{id}}`
+      （只带 id）。iOS：新增 `WsEvent.messageDeleted(id)` + 解码；`ChatStore.applyDeletion` 就地把该条
+      改成已撤回（`MessageDTO.markingDeleted()`）、重建列表，不在已加载范围内则忽略（网络刷新自愈）；
+      `MessageBubble` 显示灰底斜体墓碑「此消息已撤回」（对齐 preact `.text-content.deleted`）。
+      ⚠️ **仅做接收展示**；「长按自己消息 → 主动撤回」（`DELETE /messages/{id}` 带 Bearer）尚未做，
+      归入 Phase 3 待补。可补 `message_delete` 解码单测锁形状。
 
 ## Phase 3 — 社交功能
 
