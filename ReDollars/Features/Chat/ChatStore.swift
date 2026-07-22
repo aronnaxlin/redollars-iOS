@@ -279,6 +279,10 @@ final class ChatStore {
             applyDeletion(id)
             connectionState = .live
 
+        case .messageEdited(let updated):
+            applyEdit(updated)
+            connectionState = .live
+
         case .onlineCount(let count):
             debounceOnlineCount(count)
             connectionState = .live
@@ -342,6 +346,14 @@ final class ChatStore {
         guard let idx = messages.firstIndex(where: { $0.id.value == id }) else { return }
         guard messages[idx].isDeleted != true else { return }
         messages[idx] = messages[idx].markingDeleted()
+        rebuildDisplayItems()
+    }
+
+    /// 编辑：用后端下发的完整新消息替换本地同 id 那条（正文/`edited_at` 都更新），重建。
+    /// 不在已加载范围内则忽略。已发出的消息也会因此实时反映网页端/别处的编辑。
+    private func applyEdit(_ updated: MessageDTO) {
+        guard let idx = messages.firstIndex(where: { $0.id.value == updated.id.value }) else { return }
+        messages[idx] = updated
         rebuildDisplayItems()
     }
 

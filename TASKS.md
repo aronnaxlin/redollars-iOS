@@ -9,10 +9,11 @@
 BBCode 解析/渲染 + 图片查看器（GIF/看大图/保存）已上真机；已修发帖导航竞态、补 WebView host 白名单；
 回底/乱跳彻底重做为**倒置 UITableView**（参考 refs/exyte-chat，UIKit 例外②，真机初步确认 OK）。
 Phase 2 富媒体一批（BMO 表情、图片墙+分页、上传含图片/相册视频/文件/语音、渲染缓存）+
-撤回消息接收展示，**均已实现并编译通过**。视频因媒体主机 Cloudflare 托管质询，改用 WKWebView
-全屏播放（例外①扩展，真机确认可播）；媒体请求统一带浏览器 UA。
-> ⚠️ **2026-07-22 存档点：以上富媒体+撤回一批尚未逐项真机验证**，用户择日统一测。
-下一步：真机验收 Phase 2 全部功能（含撤回），补「主动撤回自己消息」入口，再进 Phase 3。
+撤回/编辑消息、回复引用预览，**均已实现并真机验证通过**。视频因媒体主机 Cloudflare 托管质询，
+改用 WKWebView 全屏播放（例外①扩展）；媒体请求统一带浏览器 UA。
+WS 出站事件已**全量对照后端**：撤回/编辑处理，reaction/已读/在线名单/通知明确记为 Phase 3。
+> ✅ **2026-07-22 第二轮：以上均经用户真机验证通过**（相对上一提交 f7763da）。
+下一步：补「主动撤回/编辑自己消息」入口 + Phase 3 社交（reaction、已读、通知）。
 
 > 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立。
 >
@@ -662,13 +663,37 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
       ③ 相册选择改 `.any(of:[.images,.videos])`，相册里的视频也能选、走 `[video]`；
       ④ 有表情时字间距变宽 → `FlowLayout` 间距归 0（逐字 token 不再多空隙），表情自带 1.5pt 留白；
       ⑤ 图片墙分页 → `GalleryView` 直接吃 store、翻到底 `loadOlderIfNeeded` 增补更早图片。
-- [x] **撤回消息（接收 + 展示）**（2026-07-22，编译通过、待真机确认）：
+- [x] **撤回消息（接收 + 展示）**（2026-07-22，✅ 真机验证通过）：
       后端 `deleteMessage` 置 `is_deleted=TRUE`、清空正文，广播 `{type:"message_delete",payload:{id}}`
       （只带 id）。iOS：新增 `WsEvent.messageDeleted(id)` + 解码；`ChatStore.applyDeletion` 就地把该条
       改成已撤回（`MessageDTO.markingDeleted()`）、重建列表，不在已加载范围内则忽略（网络刷新自愈）；
       `MessageBubble` 显示灰底斜体墓碑「此消息已撤回」（对齐 preact `.text-content.deleted`）。
       ⚠️ **仅做接收展示**；「长按自己消息 → 主动撤回」（`DELETE /messages/{id}` 带 Bearer）尚未做，
       归入 Phase 3 待补。可补 `message_delete` 解码单测锁形状。
+
+### 第二轮打磨（2026-07-22，✅ 均经用户真机验证通过，相对提交 f7763da）
+
+- [x] **WS 出站事件全量对照后端**：枚举 `hub.broadcast`/`sendToUser` 全集，逐条落定 iOS 处置——
+      已处理：`new_messages`/`online_count_update`/`typing_*`/`pong`/`message_delete`/`message_edit`
+      （含 `message_updated` 别名）。**明确记为 Phase 3 待建模**（落 `.unhandled` 保留原始帧、不静默吞）：
+      `reaction_add`/`reaction_remove`（表情回应）、`read_state_update`（已读）、
+      `presence_result`/`presence_update`（在线名单，iOS 仅用人数）、`notification`（通知/@ 推送）。
+- [x] **编辑消息实时同步 + 「已编辑」提示**：`WsEvent.messageEdited(MessageDTO)` + 解码；
+      `ChatStore.applyEdit` 用后端下发的完整新消息就地替换同 id 那条 → 网页端改消息移动端实时更新。
+      气泡下方小号灰字「已编辑」（`isEdited`，撤回态不显示——撤回也写 `edited_at`）。
+- [x] **回复引用预览（原缺失，非 Phase 3）**：iOS 此前完全没渲染 `reply_details`（回复正文是
+      `[quote=id][/quote]正文`，空引用解析层已丢，被引用内容单独在 `reply_details` 下发）。新增
+      `ReplyHeader`：**克制样式**（参 kill-ai-slop：单一强调色细竖线 + 昵称 + 一行预览，**不套卡片、
+      文字引用不放头像**）；**引用图片**才出 30×30 缩略图并吞掉冗余「[图片]」文字；颜色随气泡（蓝底白/灰底强调色）；
+      点击跳原消息（复用 scrollToMessage）。回复消息一律套气泡。
+- [x] **Mask 剧透重做**：点击**揭开/收起**来回切（`SpoilerReveal` 改 toggle）；遮盖/揭开用**同一串
+      真实文字**只改前景/背景色（`AttributedString` fg=clear+bg，揭开态淡背景暗示）→ **点击不再重排**。
+- [x] **语音录制加暂停/取消/预览**（对照 refs/exyte-chat Recorder + RecordingPlayer）：
+      `VoiceRecorder` 状态机 idle→recording⇄paused→draft。录音条：暂停/继续 + 取消 + 停止(转草稿)；
+      草稿条：播放/暂停预览 + 取消发送 + 发送(上传)。
+- [x] **昵称起始位置**：从贴气泡左(4) 调到 11（4 与对齐正文左缘 18 的折中，用户实测偏好）。
+- [-] **气泡连续圆角（超椭圆）**：尝试过自绘尾巴，被用户否掉——**回退到原 `MessageBubbleShape`**
+      （Messages 复刻 gist，已验证），颜色未动。exyte 等成熟库其实用无尾纯圆角；如日后要换需动设计，另议。
 
 ## Phase 3 — 社交功能
 

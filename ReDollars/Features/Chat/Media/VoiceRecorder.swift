@@ -2,27 +2,37 @@ import AVFoundation
 import Observation
 import OSLog
 
-/// 语音消息录制。录成 m4a（AAC）临时文件，停止后交上传层走文件通道 → 拼 `[audio]`。
+/// 语音消息录制 + 草稿预览。
 ///
-/// 对照 `refs/android` 的语音草稿流程，但简化：不做本地预览播放，录完即上传。
+/// 流程（对照 `refs/exyte-chat` 的 Recorder + RecordingPlayer，简化为一段草稿）：
+/// `idle` → 录音 `recording` ⇄ `paused`（可暂停/继续）→ 停止进入草稿 `draft`
+/// （可播放预览、可取消丢弃、可发送）。录成 m4a（AAC）临时文件，发送时交上传层走文件通道。
 @MainActor
 @Observable
 final class VoiceRecorder {
 
     private let logger = Logger(subsystem: "mk.ry.redollars", category: "voice")
 
-    private(set) var isRecording = false
-    /// 已录秒数，驱动录音条计时显示。
+    enum Phase: Sendable { case idle, recording, paused, draft }
+    private(set) var phase: Phase = .idle
+    /// 已录秒数（进入草稿后冻结为总时长）。
     private(set) var seconds = 0
+    /// 草稿预览是否正在播放。
+    private(set) var isPreviewPlaying = false
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var fileURL: URL?
+    @ObservationIgnored private var preview: AVPlayer?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
 
-    /// 申请权限并开始录音。成功返回 true；权限被拒 / 初始化失败返回 false。
+    var isActive: Bool { phase != .idle }
+
+    // MARK: - 录音
+
+    /// 申请权限并开始录音。成功返回 true。
     func start() async -> Bool {
         guard await requestPermission() else { return false }
-
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playAndRecord, mode: .default)
@@ -46,32 +56,105 @@ final class VoiceRecorder {
         }
         recorder = rec
         fileURL = url
-        isRecording = true
         seconds = 0
-        ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, self.isRecording else { break }
-                self.seconds += 1
-            }
-        }
+        phase = .recording
+        startTicker()
         return true
     }
 
-    /// 停止录音并返回文件 URL（供上传）。
-    func stop() -> URL? {
+    /// 暂停录音（可继续）。
+    func pauseRecording() {
+        guard phase == .recording else { return }
+        recorder?.pause()
         ticker?.cancel(); ticker = nil
-        recorder?.stop(); recorder = nil
-        isRecording = false
-        try? AVAudioSession.sharedInstance().setActive(false)
-        return fileURL
+        phase = .paused
     }
 
-    /// 取消录音并删除临时文件。
-    func cancel() {
-        let url = stop()
-        if let url { try? FileManager.default.removeItem(at: url) }
+    /// 继续录音。
+    func resumeRecording() {
+        guard phase == .paused, let recorder else { return }
+        recorder.record()
+        phase = .recording
+        startTicker()
+    }
+
+    /// 停止录音进入**草稿**（保留文件，供预览/发送）。
+    func finishToDraft() {
+        guard phase == .recording || phase == .paused else { return }
+        recorder?.stop(); recorder = nil
+        ticker?.cancel(); ticker = nil
+        phase = .draft
+    }
+
+    // MARK: - 草稿预览
+
+    /// 播放/暂停草稿预览。
+    func togglePreview() {
+        guard phase == .draft, let fileURL else { return }
+        if isPreviewPlaying {
+            preview?.pause()
+            isPreviewPlaying = false
+            return
+        }
+        if preview == nil {
+            let player = AVPlayer(url: fileURL)
+            preview = player
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime, object: player.currentItem, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.previewReachedEnd() }
+            }
+        }
+        preview?.play()
+        isPreviewPlaying = true
+    }
+
+    private func previewReachedEnd() {
+        isPreviewPlaying = false
+        preview?.seek(to: .zero)
+    }
+
+    // MARK: - 结束
+
+    /// 取走草稿文件用于上传，并复位（文件不删，由上传方发完清理）。
+    func takeDraft() -> URL? {
+        tearDownPreview()
+        let url = fileURL
         fileURL = nil
+        phase = .idle
+        try? AVAudioSession.sharedInstance().setActive(false)
+        return url
+    }
+
+    /// 丢弃：停止一切、删临时文件、回 idle（取消录音 / 取消发送共用）。
+    func discard() {
+        tearDownPreview()
+        recorder?.stop(); recorder = nil
+        ticker?.cancel(); ticker = nil
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
+        fileURL = nil
+        seconds = 0
+        phase = .idle
+        try? AVAudioSession.sharedInstance().setActive(false)
+    }
+
+    private func tearDownPreview() {
+        preview?.pause()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        preview = nil
+        isPreviewPlaying = false
+    }
+
+    private func startTicker() {
+        ticker?.cancel()
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.phase == .recording else { break }
+                self.seconds += 1
+            }
+        }
     }
 
     private func requestPermission() async -> Bool {

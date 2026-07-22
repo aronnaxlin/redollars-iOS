@@ -12,6 +12,9 @@ enum WsEvent: Sendable {
     /// 消息被撤回。后端 `deleteMessage` 把该行置 `is_deleted=TRUE`、正文清空，
     /// 并广播 `{type:"message_delete", payload:{id}}`（只带 id，不重发消息体）。
     case messageDeleted(id: Int64)
+    /// 消息被编辑。后端 `editMessage` 广播 `{type:"message_edit", payload:<完整消息>}`
+    /// （payload 与 `new_messages` 的条目同构，含新正文与 `edited_at`）。
+    case messageEdited(MessageDTO)
     case pong
     /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
     case unhandled(type: String, raw: String)
@@ -49,6 +52,11 @@ enum WsEventDecoder {
         let payload: Payload
     }
 
+    /// `message_edit` 的 payload 是完整消息对象（与 new_messages 条目同构）。
+    private struct MessageEditFrame: Decodable {
+        let payload: MessageDTO
+    }
+
     private struct TypingFrame: Decodable {
         struct User: Decodable {
             let uid: String?
@@ -76,6 +84,11 @@ enum WsEventDecoder {
             let frame = try decoder.decode(MessageDeleteFrame.self, from: data)
             return .messageDeleted(id: frame.payload.id.value)
 
+        // `message_updated` 是后端 bot 流对 `message_edit` 的别名，等同处理。
+        case "message_edit", "message_updated":
+            let frame = try decoder.decode(MessageEditFrame.self, from: data)
+            return .messageEdited(frame.payload)
+
         case "typing_start", "typing_stop":
             let frame = try? decoder.decode(TypingFrame.self, from: data)
             let user = WsEvent.TypingUser(
@@ -88,6 +101,13 @@ enum WsEventDecoder {
         case "pong":
             return .pong
 
+        // ── 已知但暂不处理（Phase 3 社交功能，届时再建模，不静默吞、保留 raw 可观测）──
+        // reaction_add / reaction_remove   表情回应   payload:{message_id, reaction / emoji…}
+        // read_state_update                已读回执   payload:{user_id, last_read_id}
+        // presence_result / presence_update 在线名单   {users:[…]} / {user}
+        //                                  iOS 目前只用 online_count_update 的人数，不渲染名单
+        // notification                     用户通知/@提及推送（无通知中心；推送在 Phase 4）
+        // 后端出站事件全集见 refs/backend `hub.broadcast`/`sendToUser` —— 已在此逐条对照。
         default:
             return .unhandled(type: type, raw: text)
         }

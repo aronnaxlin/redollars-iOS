@@ -78,17 +78,101 @@ struct MessageContent: View {
     }
 }
 
-/// 仅在含剧透时挂上点击揭示手势 —— 无剧透的消息不该被整块手势拦住选择/点击。
+/// 仅在含剧透时挂上点击手势：点一下**揭开/收起**来回切（用户要求可再次点关闭）。
+/// 无剧透的消息不挂，避免整块手势拦住选择/点击。
 private struct SpoilerReveal: ViewModifier {
     let enabled: Bool
     @Binding var revealed: Bool
 
     func body(content: Content) -> some View {
-        if enabled, !revealed {
-            content.onTapGesture { revealed = true }
+        if enabled {
+            content
+                .contentShape(.rect)
+                .onTapGesture { revealed.toggle() }
         } else {
             content
         }
+    }
+}
+
+// MARK: - 回复预览
+
+/// 被回复消息的紧凑预览。
+///
+/// 回复消息的正文是 `[quote=id][/quote]正文`（空引用已被解析层丢弃），被引用内容单独走
+/// `reply_details` 下发。样式**克制**：一条细竖线（单一强调色）+ 昵称 + 一行内容预览，
+/// **不套卡片、文字引用不放头像**（头像对纯文字引用是多余装饰）。
+/// 只有**引用图片**时才显示缩略图 —— 此时缩略图即内容，不再重复「[图片]」文字。
+/// 点击跳到原消息（若已加载）。
+struct ReplyHeader: View {
+
+    let reply: MessageDTO.ReplyDetails
+    /// 所在气泡是否是自己发的 —— 决定强调色/预览色（蓝底上用白，灰底上用强调色）。
+    var isOutgoing: Bool = false
+    var onTap: (() -> Void)?
+
+    private var accent: Color { isOutgoing ? .white : .accentColor }
+    private var previewColor: Color { isOutgoing ? Color.white.opacity(0.75) : .secondary }
+
+    /// 引用的是不是图片（有首图）。
+    private var thumbURL: URL? {
+        guard let img = reply.firstImage, !img.isEmpty else { return nil }
+        return AppConfig.mediaURL(img)
+    }
+
+    var body: some View {
+        let cleaned = Self.previewText(reply.content ?? "")
+        // 有缩略图且正文只是纯媒体占位 → 缩略图已表意，不再显示「[图片]」这类冗余文字。
+        let hideText = thumbURL != nil && Self.mediaPlaceholders.contains(cleaned)
+
+        HStack(spacing: 7) {
+            Rectangle()
+                .fill(accent.opacity(isOutgoing ? 0.85 : 1))
+                .frame(width: 2)
+            if let thumbURL {
+                RemoteImage(url: thumbURL)
+                    .frame(width: 30, height: 30)
+                    .clipShape(.rect(cornerRadius: 4))
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(reply.nickname ?? "匿名")
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                if !hideText {
+                    Text(cleaned.isEmpty ? "[图片]" : cleaned)
+                        .font(.caption2)
+                        .foregroundStyle(previewColor)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 240, alignment: .leading)
+        .contentShape(.rect)
+        .onTapGesture { onTap?() }
+    }
+
+    /// 纯媒体占位集合 —— 有缩略图时这些不再作为文字重复显示。
+    static let mediaPlaceholders: Set<String> = ["[图片]", "[视频]", "[音频]", "[附件]", ""]
+
+    /// 一行预览：媒体换占位符、其余 BBCode 标签剥掉、压空白、截 80 字（对照 android previewText）。
+    static func previewText(_ content: String) -> String {
+        var s = content
+        let subs: [(String, String)] = [
+            (#"\[img\][\s\S]*?\[/img\]"#, "[图片]"),
+            (#"\[video\][\s\S]*?\[/video\]"#, "[视频]"),
+            (#"\[audio\][\s\S]*?\[/audio\]"#, "[音频]"),
+            (#"\[file=[^\]]*\][\s\S]*?\[/file\]"#, "[附件]"),
+            (#"\[/?[a-zA-Z][^\]]*\]"#, ""),
+            (#"\s+"#, " "),
+        ]
+        for (pattern, replacement) in subs {
+            s = s.replacingOccurrences(
+                of: pattern, with: replacement,
+                options: [.regularExpression, .caseInsensitive])
+        }
+        return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
     }
 }
 

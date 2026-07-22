@@ -314,7 +314,13 @@ struct ChatScreen: View {
                 message: message,
                 outboxState: message.tempID.flatMap { store.outbox[$0]?.state },
                 onRetry: { tempID in Task { await store.retry(tempID) } },
-                onDiscard: { tempID in store.discard(tempID) }
+                onDiscard: { tempID in store.discard(tempID) },
+                onJumpToMessage: { id in
+                    // 复用「跳到某条」基建（居中定位）。目标未加载则不动。
+                    scrollToMessageID = MessageGrouping.Item.messageID(id)
+                    scrollToMessageAtTop = false
+                    scrollToMessageToken += 1
+                }
             )
         }
     }
@@ -360,10 +366,10 @@ private struct ChatComposer: View {
                     .padding(.horizontal, 16)
                     .transition(.opacity)
             }
-            if recorder.isRecording {
-                recordingBar
-            } else {
-                composerRow
+            switch recorder.phase {
+            case .idle: composerRow
+            case .recording, .paused: recordingBar
+            case .draft: draftBar
             }
         }
         .padding(.horizontal, 10)
@@ -451,43 +457,81 @@ private struct ChatComposer: View {
 
     // MARK: - 语音录制
 
-    /// 录音条：红点 + 计时 + 取消（X）/ 停止发送（✔）。停止即上传。
+    /// 录音条：红点 + 计时 + 暂停/继续 + 取消（✕）+ 停止（■，转草稿预览）。
     private var recordingBar: some View {
-        HStack(spacing: 12) {
+        let isRec = recorder.phase == .recording
+        return HStack(spacing: 10) {
             Circle()
-                .fill(.red)
+                .fill(isRec ? .red : .secondary)
                 .frame(width: 10, height: 10)
-                .symbolEffect(.pulse)
-            Text("录音中 \(timeString(recorder.seconds))")
+            Text("\(isRec ? "录音中" : "已暂停") \(timeString(recorder.seconds))")
                 .font(.subheadline)
                 .foregroundStyle(.primary)
+                .contentTransition(.numericText())
             Spacer()
-            Button {
-                recorder.cancel()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
-                    .floatingSurface(in: .circle, interactive: true)
+            // 取消（丢弃）
+            circleButton(icon: "xmark", tint: .secondary) { recorder.discard() }
+            // 暂停 / 继续
+            circleButton(icon: isRec ? "pause.fill" : "mic.fill", tint: .secondary) {
+                isRec ? recorder.pauseRecording() : recorder.resumeRecording()
             }
-            .buttonStyle(.plain)
-            Button {
-                guard let url = recorder.stop() else { return }
-                Task { await uploadVoice(url) }
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.tint, in: .circle)
+            // 停止 → 草稿
+            circleButton(icon: "stop.fill", tint: .white, prominent: true) {
+                recorder.finishToDraft()
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
         .floatingSurface(in: .rect(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 10)
+    }
+
+    /// 草稿条：播放/暂停预览 + 时长 + 取消发送（✕）+ 发送（↑，上传）。
+    private var draftBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                recorder.togglePreview()
+            } label: {
+                Image(systemName: recorder.isPreviewPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.tint)
+            }
+            .buttonStyle(.plain)
+            Text("语音 \(timeString(recorder.seconds))")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            Spacer()
+            // 取消发送（丢弃草稿）
+            circleButton(icon: "xmark", tint: .secondary) { recorder.discard() }
+            // 发送（上传）
+            circleButton(icon: "arrow.up", tint: .white, prominent: true) {
+                guard let url = recorder.takeDraft() else { return }
+                Task { await uploadVoice(url) }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .floatingSurface(in: .rect(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 10)
+    }
+
+    /// 语音条上的小圆钮。`prominent` 用实心 tint 背景（发送/停止），否则浮动玻璃。
+    @ViewBuilder
+    private func circleButton(
+        icon: String, tint: Color, prominent: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            let base = Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 36, height: 36)
+            if prominent {
+                base.background(.tint, in: .circle)
+            } else {
+                base.floatingSurface(in: .circle, interactive: true)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func timeString(_ seconds: Int) -> String {

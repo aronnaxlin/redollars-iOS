@@ -146,10 +146,18 @@ struct InlineText: View {
             }
 
         case .mask(let children):
-            if revealSpoilers { return build(children) }
-            // MVP：Text 无法给单个 run 加背景块，用等宽块字符遮盖，揭开后显示真内容。
-            let hidden = String(repeating: "█", count: max(plain(children).count, 1))
-            return Text(hidden).foregroundColor(.secondary)
+            // ⚠️ 遮盖态与揭开态用**同一串真实文字**，只改前景/背景色 —— 字形不变，
+            // 因此点击揭开/收起**不会重排**（旧版用块字符替换，宽度不同会重排）。
+            var attr = AttributedString(plain(children))
+            if revealSpoilers {
+                // 揭开态：淡背景暗示「这曾是剧透」，前景恢复正常
+                attr.backgroundColor = .secondary.opacity(0.22)
+            } else {
+                // 遮盖态：前景透明藏字，深色块盖住；宽度=真实文字，不动排版
+                attr.foregroundColor = .clear
+                attr.backgroundColor = .secondary
+            }
+            return Text(attr)
 
         case .mention(let id, let name):
             var attr = AttributedString("@\(name)")

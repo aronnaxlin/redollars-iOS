@@ -14,6 +14,8 @@ struct MessageBubble: View {
     var outboxState: OutboxEntry.State?
     var onRetry: ((String) -> Void)?
     var onDiscard: ((String) -> Void)?
+    /// 点击回复预览时跳到原消息（若已加载）。
+    var onJumpToMessage: ((Int64) -> Void)?
 
     private var isOutgoing: Bool { item.isOutgoing }
 
@@ -42,11 +44,20 @@ struct MessageBubble: View {
                     Text(message.nickname ?? "匿名")
                         .font(.caption2)
                         .foregroundStyle(nicknameColor)
-                        .padding(.leading, 4)
+                        // 取「贴气泡左边(4)」与「对齐正文左缘(18)」的折中，用户实测偏好中间值。
+                        .padding(.leading, 11)
                 }
 
                 bubble
                     .opacity(isPendingDelivery ? 0.6 : 1)
+
+                // 编辑提示（撤回态不显示 —— 撤回也会写 edited_at）
+                if message.isEdited, message.isDeleted != true {
+                    Text("已编辑")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                }
 
                 if let reason = failureReason, let tempID = message.tempID {
                     HStack(spacing: 8) {
@@ -108,13 +119,23 @@ struct MessageBubble: View {
         // 解析结果走缓存（同串记忆化），并**一次取用** —— 之前 blocks/isMediaOnly/bubble
         // 各算一遍，等于每次 body 重算解析 3 遍。
         let blocks = BBCodeCache.shared.blocks(for: message.message)
-        let isMediaOnly = !blocks.isEmpty && blocks.allSatisfy(MessageContent.isMediaBlock)
-        let content = MessageContent(blocks: blocks, isOutgoing: isOutgoing)
+        // 回复消息（有 reply_details）始终套气泡，把回复预览也框进去。
+        let hasReply = message.replyToID != nil && message.replyDetails != nil
+        let isMediaOnly = !hasReply && !blocks.isEmpty && blocks.allSatisfy(MessageContent.isMediaBlock)
+
+        let inner = VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 5) {
+            if hasReply, let reply = message.replyDetails {
+                ReplyHeader(reply: reply, isOutgoing: isOutgoing) {
+                    if let target = message.replyToID?.value { onJumpToMessage?(target) }
+                }
+            }
+            MessageContent(blocks: blocks, isOutgoing: isOutgoing)
+        }
 
         if isMediaOnly {
-            content   // 无气泡底
+            inner   // 无气泡底
         } else {
-            content
+            inner
                 .foregroundStyle(isOutgoing ? .white : .primary)
                 .padding(.leading, isOutgoing ? 12 : 17)
                 .padding(.trailing, isOutgoing ? 17 : 12)
