@@ -53,6 +53,9 @@ struct MessageContent: View {
         case .paragraph(let nodes):
             InlineText(nodes: nodes, isOutgoing: isOutgoing, revealSpoilers: revealSpoilers)
                 .textSelection(.enabled)
+                // wrap + 纵向撑高、不横向截断（对照 refs/exyte-chat 的文本处理）——
+                // 修回复消息正文被按单行理想宽度测量后截断加省略号的问题；短消息仍贴合内容。
+                .fixedSize(horizontal: false, vertical: true)
 
         case .image(let image):
             MessageImage(image: image, maxWidth: 260)
@@ -140,15 +143,17 @@ struct ReplyHeader: View {
                     .foregroundStyle(accent)
                     .lineLimit(1)
                 if !hideText {
+                    // ⚠️ **不加 lineLimit** —— 用户要求任何地方都不能出现省略号。
+                    // 靠 previewText 已把字数截短（≤40，自然 ≤2 行），够紧凑又不截断。
                     Text(cleaned.isEmpty ? "[图片]" : cleaned)
                         .font(.caption2)
                         .foregroundStyle(previewColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: 240, alignment: .leading)
+        // ⚠️ **不加 Spacer、也不加 maxWidth** —— 那会让引用框贪婪撑满、把气泡拉成统一宽（很割裂）。
+        // 让它贴合自身内容，气泡宽度就由「引用预览」与「正文」里较宽者自然决定。
         .contentShape(.rect)
         .onTapGesture { onTap?() }
     }
@@ -172,7 +177,8 @@ struct ReplyHeader: View {
                 of: pattern, with: replacement,
                 options: [.regularExpression, .caseInsensitive])
         }
-        return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        // 截到 ≤40 字：够表意，又能自然控制在 ~2 行内、无需 lineLimit 省略号。
+        return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
     }
 }
 
@@ -238,7 +244,7 @@ struct MessageImage: View {
                     showLightbox = true
                 }
             }
-            // 长按菜单：遮盖态不给（未揭开不应能取图）
+            // 长按 → 底部动作 sheet（遮盖态不给：隐藏的图不该被取出）。
             .modifier(ImageContextMenu(image: isCovered ? nil : loaded, urlString: image.url))
             .fullScreenCover(isPresented: $showLightbox) {
                 ImageLightbox(image: loaded, urlString: image.url)

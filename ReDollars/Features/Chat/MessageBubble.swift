@@ -105,8 +105,8 @@ struct MessageBubble: View {
                 .font(.footnote)
                 .italic()
                 .foregroundStyle(.secondary)
-                .padding(.leading, isOutgoing ? 12 : 17)
-                .padding(.trailing, isOutgoing ? 17 : 12)
+                .padding(.leading, leadingPad)
+                .padding(.trailing, trailingPad)
                 .padding(.vertical, 7)
                 .background(.fill.quaternary, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
         } else {
@@ -123,7 +123,9 @@ struct MessageBubble: View {
         let hasReply = message.replyToID != nil && message.replyDetails != nil
         let isMediaOnly = !hasReply && !blocks.isEmpty && blocks.allSatisfy(MessageContent.isMediaBlock)
 
-        let inner = VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 5) {
+        // ⚠️ 始终 `.leading`：回复引用框恒居左（竖线在左、内容顺读），不能跟着己方气泡右对齐。
+        // 正文本身的左右对齐由 `MessageContent` 内部按 isOutgoing 处理，不受此影响。
+        let inner = VStack(alignment: .leading, spacing: 5) {
             if hasReply, let reply = message.replyDetails {
                 ReplyHeader(reply: reply, isOutgoing: isOutgoing) {
                     if let target = message.replyToID?.value { onJumpToMessage?(target) }
@@ -137,11 +139,25 @@ struct MessageBubble: View {
         } else {
             inner
                 .foregroundStyle(isOutgoing ? .white : .primary)
-                .padding(.leading, isOutgoing ? 12 : 17)
-                .padding(.trailing, isOutgoing ? 17 : 12)
+                .padding(.leading, leadingPad)
+                .padding(.trailing, trailingPad)
                 .padding(.vertical, 7)
                 .background(bubbleBackground, in: MessageBubbleShape(isOutgoing: isOutgoing, hasTail: item.isGroupEnd))
         }
+    }
+
+    /// 气泡水平内边距。
+    /// - **有尾**（组末）：尾侧多留（`MessageBubbleShape` 在尾侧把主体内缩了 5pt，多留正好补回，
+    ///   视觉上左右一致约 12pt）。
+    /// - **无尾**：形状左右对称内缩 2.5pt，故 padding 也必须**左右对称** —— 否则短消息 / 无尾气泡
+    ///   会明显一边宽一边窄（用户实测）。
+    private var leadingPad: CGFloat {
+        guard item.isGroupEnd else { return 14 }
+        return isOutgoing ? 12 : 17
+    }
+    private var trailingPad: CGFloat {
+        guard item.isGroupEnd else { return 14 }
+        return isOutgoing ? 17 : 12
     }
 
     /// 用语义样式，不写死颜色 —— 自己的气泡跟随 tint，他人气泡用系统填充层级。

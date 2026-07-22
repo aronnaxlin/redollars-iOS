@@ -69,6 +69,9 @@ struct InvertedMessageList<Row: View>: UIViewRepresentable {
                     coordinator.row(item)
                         .rotationEffect(.degrees(180))   // 抵消整表 180°，内容转正
                 }
+                // ⚠️ `minSize` 归零：默认 UIHostingConfiguration 有最小尺寸，会干扰 cell 按内容
+                // 自适应、导致文字测量异常（长正文被按单行理想宽度量→截断）。对照 refs/exyte-chat UIList。
+                .minSize(width: 0, height: 0)
                 .margins(.all, 0)
             }
             return cell
