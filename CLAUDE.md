@@ -37,6 +37,7 @@
 - 已批准的 UIKit 桥接例外（各自 `UIViewRepresentable` 包装、逻辑收敛在自身文件/目录内）：
   1. `WKWebView`（Bangumi 登录 + 同源发帖桥 + rymk-auth popup + **Cloudflare 托管质询后主机的视频播放** `WebMediaPlayer`），收敛在 `WebBridge/`。原因：lsky.ry.mk 等媒体主机在 Cloudflare 质询后，AVPlayer/URLSession 无 `cf_clearance` 过不了，只有浏览器引擎能解质询播放。
   2. **倒置消息列表** `Features/Chat/InvertedMessageList.swift`（包 `UITableView`）。原因：纯 SwiftUI `ScrollView`/`LazyVStack` 的回底靠估算未实例化行高、必然滚不到深处的底，且顶插历史/底来新消息会推动视口造成乱跳——这是 SwiftUI 的固有短板，无原生解。照搬业界最成熟的 SwiftUI 聊天库 `refs/exyte-chat` 的做法：整表 180° transform、行内容再转回、最新消息恒在 `contentOffset.y==0`。**已与用户确认**。
+  3. **消息行内容 UIKit 精确布局**（`Features/Chat/MessageLayout/` + `Features/Chat/Cells/`，Telegram 式）。原因：SwiftUI 内容塞 UITableView 的行高三难无解——自测高被滚动中反复重测（每条消息在自己高度内乱跳）、离屏测量与真机渲染口径对不齐（钉死必截断，带头像/引用的行实测稳定少算 ~33pt）、冻结真机高又有首帧估算差（间距忽大忽小）。照 `refs/telegram-ios` asyncLayout 两段式：`MessageLayoutEngine` 纯函数同一次计算产出行高与全部子元素 frame（TextKit 测高与渲染同配置）→ 刚体滚动、不截断（模拟器实测拖动中 contentSize 恒定）。全屏页（大图/视频/sheet）仍是 SwiftUI。施工方案 `CHAT_UIKIT_PLAN.md`。**已与用户确认**。
 - 新增任何其他 UIKit 依赖前必须先与用户确认。
 
 ## 其他约定

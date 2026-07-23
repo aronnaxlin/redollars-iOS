@@ -43,6 +43,10 @@ struct ChatScreen: View {
     @State private var moreReactionsTarget: MessageDTO?
     /// 长按弹出的消息菜单（Telegram 式覆盖层）。
     @State private var menuState: MessageMenuState?
+    /// 大图 / 视频 全屏页（UIKit cell 点击上抛后由 SwiftUI present）。
+    @State private var lightboxItem: LightboxItem?
+    @State private var videoItem: VideoItem?
+    @Environment(\.openURL) private var openURL
 
     // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即倒置表的视觉底部内边距。
     @State private var listBottomY: CGFloat = 0
@@ -352,11 +356,13 @@ struct ChatScreen: View {
     // MARK: - 列表
 
     private var messageList: some View {
-        // 倒置 UITableView —— 回底/跟随/翻页全由它在 contentOffset 上精确处理，
-        // 不再有渲染窗口、距离哨兵、反馈循环那套（见 InvertedMessageList 文件注释）。
+        // 倒置 UITableView（UIKit 精确布局版）—— 回底/跟随/翻页由它在 contentOffset 上精确处理，
+        // 行高由 MessageLayoutEngine 显示前算定（刚体滚动，见 InvertedMessageList 文件注释）。
         InvertedMessageList(
             items: store.displayItems,
             itemsVersion: store.displayItemsVersion,
+            outboxStates: store.outbox.mapValues(\.state),
+            currentUID: store.currentUID,
             onScroll: { store.updateScrollOffset($0) },
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
@@ -370,8 +376,16 @@ struct ChatScreen: View {
                 if let message = item.message { startReply(to: message) }
             },
             bottomInset: bottomInset,
-            row: { row(for: $0) }
+            callbacks: messageCallbacks
         )
+        // 大图 / 视频：cell 上抛，SwiftUI 负责 present（全屏页保持 SwiftUI）。
+        .fullScreenCover(item: $lightboxItem) { item in
+            ImageLightbox(image: item.image, urlString: item.urlString)
+                .presentationBackground(.clear)
+        }
+        .fullScreenCover(item: $videoItem) { item in
+            WebVideoSheet(url: item.url).presentationBackground(.black)
+        }
         .overlay(alignment: .bottomTrailing) {
             // 列表现在铺满全屏，回底/提及钮要抬到悬浮输入栏之上。
             jumpButtons
@@ -464,47 +478,38 @@ struct ChatScreen: View {
         .transition(.scale.combined(with: .opacity))
     }
 
-    @ViewBuilder
-    private func row(for item: MessageGrouping.Item) -> some View {
-        switch item.kind {
-        case .timeSeparator(let date):
-            Text(TimeSeparatorFormat.label(for: date))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+    // MARK: - 消息内容交互（UIKit cell 上抛 → 这里统一处理/present）
 
-        case .unreadDivider:
-            HStack(spacing: 8) {
-                Rectangle().fill(.secondary.opacity(0.3)).frame(height: 1)
-                Text("以下是新消息")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Rectangle().fill(.secondary.opacity(0.3)).frame(height: 1)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+    /// 大图查看目标（点图上抛）。
+    private struct LightboxItem: Identifiable {
+        let urlString: String
+        let image: UIImage?
+        var id: String { urlString }
+    }
 
-        case .message(let message):
-            MessageBubble(
-                item: item,
-                message: message,
-                outboxState: message.tempID.flatMap { store.outbox[$0]?.state },
-                onRetry: { tempID in Task { await store.retry(tempID) } },
-                onDiscard: { tempID in store.discard(tempID) },
-                onJumpToMessage: { id in
-                    // 复用「跳到某条」基建（居中定位，必要时先拉上下文）。
-                    jump(to: id)
-                },
-                onToggleReaction: { messageId, emoji in
-                    Task { await store.toggleReaction(messageId: messageId, emoji: emoji) }
-                },
-                currentUID: store.currentUID,
-                onLongPress: { _, anchor in
-                    menuState = MessageMenuState(message: message, anchorFrame: anchor)
-                }
-            )
-        }
+    /// 视频播放目标。
+    private struct VideoItem: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
+    private var messageCallbacks: MessageCallbacks {
+        MessageCallbacks(
+            onJumpToMessage: { id in jump(to: id) },
+            onToggleReaction: { messageId, emoji in
+                Task { await store.toggleReaction(messageId: messageId, emoji: emoji) }
+            },
+            onRetry: { tempID in Task { await store.retry(tempID) } },
+            onDiscard: { tempID in store.discard(tempID) },
+            onImageTap: { urlString, image in
+                lightboxItem = LightboxItem(urlString: urlString, image: image)
+            },
+            onVideoTap: { urlString in
+                if let url = AppConfig.mediaURL(urlString) { videoItem = VideoItem(url: url) }
+            },
+            onOpenURL: { url in openURL(url) }
+            // onToggleSpoiler 由 InvertedMessageList 内部接管（列表状态）。
+        )
     }
 
 }

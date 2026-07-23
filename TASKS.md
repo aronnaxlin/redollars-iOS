@@ -6,6 +6,15 @@
 **状态图例**：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞 · `[-]` 已放弃/不做
 
 **最后更新**：2026-07-23 · **当前阶段**：**Phase 2 进行中** —— rymk-auth 授权 + Bearer 已通；
+
+> 🛠 **2026-07-23 滚动大手术（分支 feat/chat-scroll-rework）**：消息行渲染整体改为
+> **UIKit 精确布局**（UIKit 例外③，用户拍板，方案见 `CHAT_UIKIT_PLAN.md`）。
+> 起因：SwiftUI 内容塞 UITableView 的行高「自测高→滚动中乱跳 / 离屏测量钉死→截断 /
+> 冻结→间距忽大忽小」三难无解（模拟器抓 log 逐一实证，史料见 `SCROLL_HANDOFF.md`）。
+> 照 refs/telegram-ios asyncLayout 两段式：`MessageLayoutEngine` 纯函数产出全部 frame+总高，
+> `ChatMessageCell` 按 frame 摆放，TextKit 测高与渲染同配置。模拟器实测**刚体判据全绿**
+>（慢拖 123 帧 contentSize 恒定、636 帧压力 0 收缩、无截断/重叠）。已装真机待用户验手感。
+> 图片尺寸：后端 image_meta 实测全 null → 占位一次重排（停手后定点做），会话内之后刚体。
 BBCode 解析/渲染 + 图片查看器（GIF/看大图/保存）已上真机；已修发帖导航竞态、补 WebView host 白名单；
 回底/乱跳彻底重做为**倒置 UITableView**（参考 refs/exyte-chat，UIKit 例外②，真机初步确认 OK）。
 Phase 2 富媒体一批（BMO 表情、图片墙+分页、上传含图片/相册视频/文件/语音、渲染缓存）+
