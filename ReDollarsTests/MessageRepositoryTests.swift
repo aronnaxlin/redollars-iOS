@@ -17,7 +17,7 @@ struct MessageRepositoryTests {
             message: message, timestamp: FlexInt64(1_784_500_000 + id, wasString: true),
             bangumiId: nil, nickname: nil, avatar: nil, color: nil, isHTML: nil,
             kind: nil, replyToID: nil, isDeleted: nil, editedAt: nil,
-            originalContent: nil, replyDetails: nil, tempID: nil
+            originalContent: nil, replyDetails: nil, reactions: nil, tempID: nil, imageMeta: nil
         )
     }
 

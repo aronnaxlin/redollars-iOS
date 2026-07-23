@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -33,6 +34,34 @@ struct ChatScreen: View {
     @State private var isShowingSettings = false
     @State private var isSending = false
     @State private var isShowingGallery = false
+    @State private var isShowingNotifications = false
+    @State private var isShowingSearch = false
+    /// 正在回复的目标消息（发送时前缀 `[quote=id][/quote]`）。
+    @State private var replyTarget: MessageDTO?
+    /// 正在编辑的目标消息（发送时走 `PUT /messages/{id}`）。
+    @State private var editingTarget: MessageDTO?
+    /// 「更多表情」选择器的目标消息。
+    @State private var moreReactionsTarget: MessageDTO?
+    /// 长按弹出的消息菜单（Telegram 式覆盖层）。
+    @State private var menuState: MessageMenuState?
+    /// 大图 / 视频 全屏页（UIKit cell 点击上抛后由 SwiftUI present）。
+    @State private var lightboxItem: LightboxItem?
+    @State private var videoItem: VideoItem?
+    @Environment(\.openURL) private var openURL
+    /// 表情面板开关（状态在此层：列表下拖收起需要滚动回调参与，见 onScroll）。
+    @State private var showSmilies = false
+    /// 上一帧距底距离，判「往底部方向拖」（变小 = 手指下拖 → 像键盘一样收表情面板）。
+    @State private var lastScrollDistance: CGFloat = 0
+
+    // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即倒置表的视觉底部内边距。
+    @State private var listBottomY: CGFloat = 0
+    @State private var composerTopY: CGFloat = 0
+    /// 最新消息要顶到输入栏之上的内边距（随输入栏高度/键盘实时变化）。
+    /// 末尾 +8 是「最新消息与输入栏之间留一点点间隙」（用户要求：默认态不贴脸、更不该被遮）。
+    private var bottomInset: CGFloat {
+        let raw = listBottomY - composerTopY
+        return raw > 1 ? raw + 8 : 0
+    }
 
     var body: some View {
         // ⚠️ 标题走**系统导航栏**，不要手搓 safeAreaInset。
@@ -41,26 +70,44 @@ struct ChatScreen: View {
         // 以及 iOS 26 的玻璃材质。手搓等于重造这些，而且做不对
         //（实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
         NavigationStack {
-            messageList
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    ChatComposer(text: $draft, isSending: isSending, uploadToken: rymkAuth.token) { text in
-                        Task {
-                            isSending = true
-                            await store.send(text)
-                            isSending = false
-                            // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
-                            sendCount += 1
-                        }
-                    }
+            ZStack(alignment: .bottom) {
+                // 列表铺满全屏、内容延伸到悬浮输入栏后方（透过 Liquid Glass 可见，Telegram 式）。
+                // 忽略底部安全区与键盘 → 表不被推动；靠 `bottomInset` 把最新消息顶到输入栏之上。
+                messageList
+                    .ignoresSafeArea(.all, edges: .bottom)
+                    // ⚠️ 真机实测：`.frame(in:.global).maxY` 只到**安全区下边界**（Home 指示条之上），
+                    // 而倒置表实际画到**真正的屏幕底**。差的正是 `safeAreaInsets.bottom`（Home 指示条高）。
+                    // 不补这段，最新消息会被顶少一截、落到输入栏后面（用户实测：冷启动跑到最底）。
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom }
+                        action: { listBottomY = $0 }
+
+                // 悬浮输入栏。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
+                // 打字指示器不再占输入栏上方 —— 挪进了标题胶囊（见 titleCapsule）。
+                VStack(spacing: 0) {
+                    ChatComposer(
+                        text: $draft,
+                        showSmilies: $showSmilies,
+                        isSending: isSending,
+                        uploadToken: rymkAuth.token,
+                        replyTarget: replyTarget,
+                        isEditing: editingTarget != nil,
+                        onCancelReply: { replyTarget = nil },
+                        onCancelEdit: { cancelEdit() },
+                        onTyping: { store.noteTypingActivity() },
+                        onSend: { text in submit(text) }
+                    )
                 }
-                .navigationBarTitleDisplayMode(.inline)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTopY = $0 }
+            }
+            .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
-                            isShowingGallery = true
+                            isShowingNotifications = true
                         } label: {
-                            Image(systemName: "photo.on.rectangle")
+                            Image(systemName: "bell")
                         }
+                        .badge(store.notificationCount)
                     }
                     ToolbarItem(placement: .principal) { titleCapsule }
                     ToolbarItem(placement: .topBarTrailing) { accountMenu }
@@ -74,9 +121,112 @@ struct ChatScreen: View {
                 .sheet(isPresented: $isShowingRymkAuth) {
                     RymkAuthSheet(auth: rymkAuth, engine: session.engine)
                 }
+                .sheet(isPresented: $isShowingNotifications) {
+                    NotificationsSheet(store: store) { messageId in
+                        jump(to: messageId)
+                    }
+                }
                 .navigationDestination(isPresented: $isShowingSettings) {
                     SettingsView(session: session)
                 }
+                .sheet(isPresented: $isShowingSearch) {
+                    SearchSheet(store: store) { messageId in
+                        jump(to: messageId)
+                    }
+                }
+                .sheet(item: $moreReactionsTarget) { target in
+                    ReactionPickerSheet { emoji in
+                        Task { await store.toggleReaction(messageId: target.id.value, emoji: emoji) }
+                        moreReactionsTarget = nil
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+        }
+        // Telegram 式长按菜单：在 App 自身窗口内的覆盖层（不再用独立 UIWindow，见 MessageActionMenu）。
+        // 挂在 NavigationStack 外层、`.ignoresSafeArea`，局部坐标 == 窗口坐标，可直接用上报的 anchorFrame。
+        .overlay {
+            if let state = menuState {
+                MessageActionMenu(
+                    message: state.message,
+                    anchorFrame: state.anchorFrame,
+                    canManageOwn: canManage(state.message),
+                    onReact: { emoji in
+                        Task { await store.toggleReaction(messageId: state.message.id.value, emoji: emoji) }
+                        menuState = nil
+                    },
+                    onReply: { startReply(to: state.message); menuState = nil },
+                    onCopy: {
+                        UIPasteboard.general.string = state.message.message
+                        menuState = nil
+                    },
+                    onEdit: { startEdit(state.message); menuState = nil },
+                    onDelete: {
+                        Task { await store.deleteMessage(id: state.message.id.value) }
+                        menuState = nil
+                    },
+                    onMoreReactions: {
+                        moreReactionsTarget = state.message
+                        menuState = nil
+                    },
+                    onDismiss: { menuState = nil }
+                )
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: menuState)
+    }
+
+    // MARK: - 回复 / 编辑 / 发送
+
+    /// 本人消息且已授权后端（有 Bearer）→ 可撤回/编辑。
+    private func canManage(_ message: MessageDTO) -> Bool {
+        message.uid.value == store.currentUID && rymkAuth.isAuthorized && message.isDeleted != true
+    }
+
+    /// 进入回复态（长按菜单或左滑触发）。回复与编辑互斥。
+    private func startReply(to message: MessageDTO) {
+        editingTarget = nil
+        replyTarget = message
+    }
+
+    /// 进入编辑态：预填正文，切换发送按钮语义。
+    private func startEdit(_ message: MessageDTO) {
+        replyTarget = nil
+        editingTarget = message
+        draft = message.message
+    }
+
+    private func cancelEdit() {
+        editingTarget = nil
+        draft = ""
+    }
+
+    /// 跳到某条消息（搜索/通知/回复引用共用）。**必要时先拉上下文**再滚动，
+    /// 否则目标不在已加载窗口内时 `scrollToRow` 找不到、点了没反应（用户实测搜索点击无效）。
+    private func jump(to messageId: Int64, atTop: Bool = false) {
+        Task { @MainActor in
+            guard await store.loadContextIfNeeded(messageId: messageId) else { return }
+            scrollToMessageID = MessageGrouping.Item.messageID(messageId)
+            scrollToMessageAtTop = atTop
+            scrollToMessageToken += 1
+        }
+    }
+
+    /// 统一的发送入口：编辑态走编辑接口，否则正常发送（带可选回复前缀）。
+    private func submit(_ text: String) {
+        if let editing = editingTarget {
+            let id = editing.id.value
+            editingTarget = nil
+            Task { await store.editMessage(id: id, content: text) }
+            return
+        }
+        let replyID = replyTarget?.id.value
+        replyTarget = nil
+        Task {
+            isSending = true
+            await store.send(text, replyTo: replyID)
+            isSending = false
+            // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
+            sendCount += 1
         }
     }
 
@@ -95,9 +245,12 @@ struct ChatScreen: View {
                     .fill(statusColor)
                     .frame(width: 7, height: 7)
 
-                Text("Dollars")
+                // 有人打字时标题让位给「XX 正在输入…」（用户建议：别占输入栏上方，胶囊本来就是状态位）。
+                Text(typingTitle)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
 
                 if isTitleExpanded {
                     Text(expandedDetail)
@@ -118,6 +271,19 @@ struct ChatScreen: View {
             .floatingSurface(in: .capsule, interactive: true)
         }
         .buttonStyle(.plain)
+        .animation(.snappy(duration: 0.25), value: typingTitle)
+    }
+
+    /// 标题文案：默认「Dollars」，有人打字时换成「XX 正在输入…」（1/2/多人三档，
+    /// 逻辑对照原 TypingIndicator）。
+    private var typingTitle: String {
+        let names = Array(store.typingUsers.values)
+        switch names.count {
+        case 0: return "Dollars"
+        case 1: return "\(names[0]) 正在输入…"
+        case 2: return "\(names[0]) 和 \(names[1]) 正在输入…"
+        default: return "\(names.count) 人正在输入…"
+        }
     }
 
     /// 指示灯。颜色承载语义（与「装饰性配色不写死」不冲突），
@@ -151,6 +317,18 @@ struct ChatScreen: View {
 
     private var accountMenu: some View {
         Menu {
+            Button {
+                isShowingSearch = true
+            } label: {
+                Label("搜索消息", systemImage: "magnifyingglass")
+            }
+
+            Button {
+                isShowingGallery = true
+            } label: {
+                Label("图片墙", systemImage: "photo.on.rectangle")
+            }
+
             Button {
                 isShowingSettings = true
             } label: {
@@ -195,22 +373,48 @@ struct ChatScreen: View {
     // MARK: - 列表
 
     private var messageList: some View {
-        // 倒置 UITableView —— 回底/跟随/翻页全由它在 contentOffset 上精确处理，
-        // 不再有渲染窗口、距离哨兵、反馈循环那套（见 InvertedMessageList 文件注释）。
+        // 倒置 UITableView（UIKit 精确布局版）—— 回底/跟随/翻页由它在 contentOffset 上精确处理，
+        // 行高由 MessageLayoutEngine 显示前算定（刚体滚动，见 InvertedMessageList 文件注释）。
         InvertedMessageList(
             items: store.displayItems,
-            onScroll: { store.updateScrollOffset($0) },
+            itemsVersion: store.displayItemsVersion,
+            outboxStates: store.outbox.mapValues(\.state),
+            currentUID: store.currentUID,
+            onScroll: { distance in
+                store.updateScrollOffset(max(0, distance))
+                // 面板开着时在列表上明显拖动（任意方向）→ 像键盘一样收起（对照 Telegram）。
+                // ⚠️ 倒置表连触摸方向语义都是反的（实测手指向下 = distance 增大 = 翻历史），
+                // 判方向不可靠也无必要 —— 双向都收。
+                if showSmilies, abs(distance - lastScrollDistance) > 8 { showSmilies = false }
+                lastScrollDistance = distance
+            },
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
             scrollToMessageToken: scrollToMessageToken,
             scrollToMessageID: scrollToMessageID,
             scrollToMessageAtTop: scrollToMessageAtTop,
-            row: { row(for: $0) }
+            onMessageLongPress: { item, frame in
+                menuState = MessageMenuState(message: item.message!, anchorFrame: frame)
+            },
+            onSwipeReply: { item in
+                if let message = item.message { startReply(to: message) }
+            },
+            bottomInset: bottomInset,
+            callbacks: messageCallbacks
         )
+        // 大图 / 视频：cell 上抛，SwiftUI 负责 present（全屏页保持 SwiftUI）。
+        .fullScreenCover(item: $lightboxItem) { item in
+            ImageLightbox(image: item.image, urlString: item.urlString)
+                .presentationBackground(.clear)
+        }
+        .fullScreenCover(item: $videoItem) { item in
+            WebVideoSheet(url: item.url).presentationBackground(.black)
+        }
         .overlay(alignment: .bottomTrailing) {
+            // 列表现在铺满全屏，回底/提及钮要抬到悬浮输入栏之上。
             jumpButtons
                 .padding(.trailing, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, bottomInset + 12)
         }
         // 自己发出消息后回到最新。贴底时倒置表已自动跟随；这里覆盖「翻着历史时发送」。
         // ⚠️ 只认**发送完成**这个边沿，不认输入框内容变化 —— 翻历史时打字不该把人拽回底部。
@@ -294,35 +498,42 @@ struct ChatScreen: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
         .transition(.scale.combined(with: .opacity))
     }
 
-    @ViewBuilder
-    private func row(for item: MessageGrouping.Item) -> some View {
-        switch item.kind {
-        case .timeSeparator(let date):
-            Text(TimeSeparatorFormat.label(for: date))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+    // MARK: - 消息内容交互（UIKit cell 上抛 → 这里统一处理/present）
 
-        case .message(let message):
-            MessageBubble(
-                item: item,
-                message: message,
-                outboxState: message.tempID.flatMap { store.outbox[$0]?.state },
-                onRetry: { tempID in Task { await store.retry(tempID) } },
-                onDiscard: { tempID in store.discard(tempID) },
-                onJumpToMessage: { id in
-                    // 复用「跳到某条」基建（居中定位）。目标未加载则不动。
-                    scrollToMessageID = MessageGrouping.Item.messageID(id)
-                    scrollToMessageAtTop = false
-                    scrollToMessageToken += 1
-                }
-            )
-        }
+    /// 大图查看目标（点图上抛）。
+    private struct LightboxItem: Identifiable {
+        let urlString: String
+        let image: UIImage?
+        var id: String { urlString }
+    }
+
+    /// 视频播放目标。
+    private struct VideoItem: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
+
+    private var messageCallbacks: MessageCallbacks {
+        MessageCallbacks(
+            onJumpToMessage: { id in jump(to: id) },
+            onToggleReaction: { messageId, emoji in
+                Task { await store.toggleReaction(messageId: messageId, emoji: emoji) }
+            },
+            onRetry: { tempID in Task { await store.retry(tempID) } },
+            onDiscard: { tempID in store.discard(tempID) },
+            onImageTap: { urlString, image in
+                lightboxItem = LightboxItem(urlString: urlString, image: image)
+            },
+            onVideoTap: { urlString in
+                if let url = AppConfig.mediaURL(urlString) { videoItem = VideoItem(url: url) }
+            },
+            onOpenURL: { url in openURL(url) }
+            // onToggleSpoiler 由 InvertedMessageList 内部接管（列表状态）。
+        )
     }
 
 }
@@ -339,9 +550,20 @@ struct ChatScreen: View {
 private struct ChatComposer: View {
 
     @Binding var text: String
+    /// 表情面板开关。与键盘互斥：开面板收键盘、键盘弹出收面板（对照 Android Composer）。
+    /// **状态归 ChatScreen**：列表下拖收起（像键盘）需要滚动回调能改它。
+    @Binding var showSmilies: Bool
     let isSending: Bool
     /// 图片上传用的后端 Bearer JWT（来自 rymk-auth 授权）。未授权时图片上传会被服务器拒。
     let uploadToken: String?
+    /// 正在回复的消息（非 nil 时输入栏上方显示引用条）。
+    let replyTarget: MessageDTO?
+    /// 是否处于编辑态（草稿已预填原文，发送即改）。
+    let isEditing: Bool
+    let onCancelReply: () -> Void
+    let onCancelEdit: () -> Void
+    /// 内容变化时通知（驱动 typing_start，store 内部去抖/自动 stop）。
+    let onTyping: () -> Void
     let onSend: (String) -> Void
 
     private let uploadApi = UploadApi()
@@ -366,10 +588,39 @@ private struct ChatComposer: View {
                     .padding(.horizontal, 16)
                     .transition(.opacity)
             }
+            if recorder.phase == .idle, isEditing || replyTarget != nil {
+                contextStrip
+            }
             switch recorder.phase {
             case .idle: composerRow
             case .recording, .paused: recordingBar
             case .draft: draftBar
+            }
+            // 表情面板（键盘替代区，对照 Android Composer 的 SmileyPicker）。
+            if showSmilies, recorder.phase == .idle {
+                SmileyPicker(mode: .composer) { code in
+                    // 插入表情代码（追加到草稿末尾；选中即收面板，对照 SmileyPanel.tsx）。
+                    text += code
+                    showSmilies = false
+                }
+                .frame(height: 300)
+                .padding(.top, 10)
+                .floatingSurface(in: .rect(cornerRadius: 24, style: .continuous))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        // 回复/编辑条进出用动画。
+        .animation(.snappy(duration: 0.22), value: replyTarget?.id.value)
+        .animation(.snappy(duration: 0.22), value: isEditing)
+        .animation(.snappy(duration: 0.25), value: showSmilies)
+        // 键盘弹出 → 收表情面板（面板与键盘互斥，对照 Android `LaunchedEffect(imeVisible)`）。
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            showSmilies = false
+        }
+        // 输入内容变化 → 通知打字状态（空内容不发）。
+        .onChange(of: text) { _, newValue in
+            if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                onTyping()
             }
         }
         .padding(.horizontal, 10)
@@ -395,6 +646,43 @@ private struct ChatComposer: View {
         }
     }
 
+    /// 回复 / 编辑上下文条：细竖线 + 一行说明 + 关闭，**套浮动玻璃底**——
+    /// 条悬浮在消息列表上方，透明底会跟身后消息糊在一起（用户实测不好看）。
+    @ViewBuilder
+    private var contextStrip: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                if isEditing {
+                    Text("编辑消息")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.tint)
+                } else if let reply = replyTarget {
+                    Text("回复 \(reply.nickname ?? "匿名")")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.tint)
+                    Text(ReplyHeader.previewText(reply.message))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Button {
+                isEditing ? onCancelEdit() : onCancelReply()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .floatingSurface(in: .rect(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 2)
+        .transition(.opacity)
+    }
+
     private var composerRow: some View {
         FloatingGroup(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
@@ -410,6 +698,18 @@ private struct ChatComposer: View {
                         showFileImporter = true
                     } label: {
                         Label("从文件上传", systemImage: "folder")
+                    }
+                    // 语音从输入框右钮挪进来 —— 那个位置让给了表情面板。
+                    Button {
+                        showSmilies = false
+                        Task {
+                            if !(await recorder.start()) {
+                                withAnimation { uploadStatus = "麦克风权限被拒" }
+                                clearStatusSoon()
+                            }
+                        }
+                    } label: {
+                        Label("语音消息", systemImage: "mic")
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -436,9 +736,13 @@ private struct ChatComposer: View {
                         }
                     }
 
+                    // 双键并排（用户拍板）：表情靠左、发送靠右，发送无内容时灰色禁用。
                     // 固定高度是垂直居中的前提：单行时文本中心在距底 19pt，
                     // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
-                    actionButton
+                    smileyButton
+                        .frame(width: 30, height: 30)
+                        .padding(.bottom, 4)
+                    sendButton
                         .frame(width: 30, height: 30)
                         .padding(.trailing, 3)
                         .padding(.bottom, 4)
@@ -581,6 +885,11 @@ private struct ChatComposer: View {
                 result = await uploadApi.uploadImage(
                     data: data, fileName: "image.jpg", contentType: "image/jpeg", token: uploadToken)
                 tag = result.url.map { "[img]\($0)[/img]" } ?? ""
+                // 本地已知像素尺寸 → 直接灌缓存：自己发的图在首次 WS 广播（无 image_meta，
+                // 由 scraper 后补）到达时行高即正确，不会 200×150 占位 → 解码后重排。
+                if let uploadedURL = result.url, let size = UIImage(data: data)?.size {
+                    ImageNaturalSizeCache.record(size, for: uploadedURL)
+                }
             }
 
             if !tag.isEmpty {
@@ -625,6 +934,9 @@ private struct ChatComposer: View {
         }
 
         if let uploaded = result.url {
+            if type?.conforms(to: .image) == true, let size = UIImage(data: data)?.size {
+                ImageNaturalSizeCache.record(size, for: uploaded)   // 同 attachPhotos：本地尺寸预热
+            }
             insert(tag(uploaded))
             withAnimation { uploadStatus = "文件已附加" }
             clearStatusSoon()
@@ -649,42 +961,42 @@ private struct ChatComposer: View {
         }
     }
 
-    /// 右侧动作按钮：空文本时**麦克风（按下开始录语音）**，有内容时发送。
+    /// 表情键（双键之左）：开关表情面板。开面板先收键盘（二者互斥，对照 Android）。
     ///
-    /// ⚠️ **永远是同一个 Button，只换里面的 Image。**
-    /// 绝对不要写成 `if canSend { Button } else { Image }` —— 那会让 HStack 第二个
-    /// 子节点的**结构标识**在两种类型间跳变，SwiftUI 连带重新识别兄弟节点，
-    /// 把紧邻的 `TextField(axis: .vertical)` 一起重建，输入法里尚未上屏的文字直接丢失。
-    /// 症状是「打字打一半图标跳回语音」+「收起键盘输入框清空」。
-    /// 固定 `.frame` 只稳住尺寸，**稳不住标识**，别被它误导。
-    private var actionButton: some View {
+    /// ⚠️ 两个按钮都**常驻**（不随 canSend 增删）—— 结构标识稳定，不会连带重建
+    /// 紧邻的输入框（否则输入法里尚未上屏的文字直接丢失，历史教训见 git blame）。
+    private var smileyButton: some View {
         Button {
-            if canSend {
-                let outgoing = text
-                text = ""
-                onSend(outgoing)
-            } else {
-                // 空文本 → 麦克风即语音入口（与微信/Telegram 一致，不再塞在「+」里）。
-                Task {
-                    if !(await recorder.start()) {
-                        withAnimation { uploadStatus = "麦克风权限被拒" }
-                        clearStatusSoon()
-                    }
-                }
+            showSmilies.toggle()
+            if showSmilies {
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
         } label: {
-            Image(systemName: canSend ? "arrow.up.circle.fill" : "mic.fill")
-                .font(.system(size: canSend ? 28 : 20))
-                // 两种状态样式不同，但**不能**用 if 分支切修饰符（同样会造分支节点）。
-                // 统一走 palette：波形是单色符号，第二个样式对它无副作用。
+            Image(systemName: "face.smiling")
+                .font(.system(size: 20))
+                .foregroundStyle(showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 发送键（双键之右）：无内容时灰色禁用，有内容点亮。
+    private var sendButton: some View {
+        Button {
+            let outgoing = text
+            text = ""
+            onSend(outgoing)
+        } label: {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 28))
                 .foregroundStyle(
-                    canSend ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary),
-                    AnyShapeStyle(.tint)
+                    AnyShapeStyle(.white),
+                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)
                 )
                 .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(.plain)
-        .disabled(isSending)
+        .buttonStyle(PressableButtonStyle())
+        .disabled(!canSend || isSending)
         .animation(.snappy(duration: 0.2), value: canSend)
     }
 }
@@ -719,4 +1031,10 @@ enum TimeSeparatorFormat {
             : date.formatted(.dateTime.year().month().day())
         return "\(day) \(time)"
     }
+}
+
+/// 长按菜单状态（触发 + 定位）。
+struct MessageMenuState: Equatable {
+    let message: MessageDTO
+    let anchorFrame: CGRect
 }

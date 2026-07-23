@@ -52,7 +52,9 @@ struct MessageContent: View {
         switch block {
         case .paragraph(let nodes):
             InlineText(nodes: nodes, isOutgoing: isOutgoing, revealSpoilers: revealSpoilers)
-                .textSelection(.enabled)
+                // ⚠️ 必须关闭 textSelection —— 否则长按气泡会触发系统原生拷贝菜单，
+                // 而不是我们的 Telegram 式覆盖菜单。
+                .textSelection(.disabled)
                 // wrap + 纵向撑高、不横向截断（对照 refs/exyte-chat 的文本处理）——
                 // 修回复消息正文被按单行理想宽度测量后截断加省略号的问题；短消息仍贴合内容。
                 .fixedSize(horizontal: false, vertical: true)
@@ -185,6 +187,89 @@ struct ReplyHeader: View {
 // MARK: - 图片
 
 /// 单张消息图片。点击看大图，长按弹保存/复制菜单，`masked` 时先遮盖点开。
+/// 图片自然尺寸的会话级缓存（URL → 原图 CGSize）。稳定行高、消果冻屏（见 `MessageImage.naturalSize`）。
+///
+/// 两个来源：① 后端 `image_meta`（**加载前**就知道尺寸，最理想）；② 图片实际解码后的 `onLoad` 兜底。
+#if DEBUG
+/// 图片行诊断签名（key → 上次记录的来源/尺寸签名）。DEBUG 专用，主线程访问。
+private nonisolated(unsafe) var imgDebugSigs: [String: String] = [:]
+private func imgDebugTrace(key: String, sig: String) {
+    if imgDebugSigs[key] != sig {
+        imgDebugSigs[key] = sig
+        print("[IMGDBG] \(key.suffix(28)) \(sig)")
+    }
+}
+#endif
+
+extension Notification.Name {
+    /// 某图片首次学到真实自然尺寸（`ImageNaturalSizeCache` 插入新键）。
+    /// userInfo["url"] = 归一键（去 query）。InvertedMessageList 监听它重查受影响行的钉死行高。
+    static let imageNaturalSizeDidChange = Notification.Name("imageNaturalSizeDidChange")
+}
+
+@MainActor
+enum ImageNaturalSizeCache {
+    static var sizes: [String: CGSize] = [:]
+
+    /// 缓存键归一化：剥掉 query 串。
+    /// ⚠️ 口径必须与后端一致：`messageService` 生成 `image_meta` 键时 `url.split('?')[0]`。
+    /// 不剥的话带 query 的图片 URL 永远 miss → 占位 200×150 → 解码后重排 → 行高抖（已验证的 key 错位）。
+    /// 纯函数，不碰缓存状态，故 nonisolated。
+    nonisolated static func normalizedKey(_ url: String) -> String {
+        String(url.prefix(while: { $0 != "?" }))
+    }
+
+    /// 从消息的 `image_meta` 批量灌入（加载前即可命中）。已有条目不覆盖，只补新的。
+    static func populate(from messages: [MessageDTO]) {
+        for message in messages {
+            guard let meta = message.imageMeta else { continue }
+            for (url, dim) in meta {
+                let k = normalizedKey(url)
+                guard sizes[k] == nil, let w = dim.width, let h = dim.height, w > 0, h > 0 else { continue }
+                sizes[k] = CGSize(width: w, height: h)
+            }
+        }
+    }
+
+    /// 按归一化键查尺寸（加载前命中即可让行高一出生就正确）。
+    static func size(for url: String) -> CGSize? { sizes[normalizedKey(url)] }
+
+    /// 记录真实尺寸（解码兜底 / 本地上传时预热）。
+    /// ⚠️ **总是覆盖**：解码尺寸（EXIF 方向已应用）才是显示事实 —— 后端 image_meta 探针读的是
+    /// 原始像素，竖拍图带旋转标记时两边宽高互换（实测 -136pt 错位）。覆盖后测量与渲染同口径。
+    /// 新键插入或尺寸变化时发通知：按旧值钉过行高的行需要重查（InvertedMessageList 监听）。
+    static func record(_ size: CGSize, for url: String) {
+        guard size.width > 0, size.height > 0 else { return }
+        let k = normalizedKey(url)
+        if sizes[k] != size {
+            sizes[k] = size
+            NotificationCenter.default.post(
+                name: .imageNaturalSizeDidChange, object: nil, userInfo: ["url": k])
+        }
+    }
+}
+
+extension Array where Element == BBBlock {
+    /// 块序列里是否有图片引用了这些 URL（归一键比较；含网格图，引用块递归兜底）。
+    func referencesImage(normalizedURLs: Set<String>) -> Bool {
+        for block in self {
+            switch block {
+            case .image(let img):
+                if normalizedURLs.contains(ImageNaturalSizeCache.normalizedKey(img.url)) { return true }
+            case .imageGrid(let imgs):
+                if imgs.contains(where: { normalizedURLs.contains(ImageNaturalSizeCache.normalizedKey($0.url)) }) {
+                    return true
+                }
+            case .quote(_, let blocks):
+                if blocks.referencesImage(normalizedURLs: normalizedURLs) { return true }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+}
+
 struct MessageImage: View {
 
     let image: BBImage
@@ -202,15 +287,23 @@ struct MessageImage: View {
 
     private var isCovered: Bool { image.masked && !revealed }
 
+    /// 原图自然尺寸：优先本次已解码的，其次会话级缓存（同一 URL 之前量过）。
+    /// ⚠️ **靠缓存让 cell 一创建就拿到正确尺寸**，否则每次滚进视野都「占位 200×150 → 加载后真尺寸」
+    /// 重排一次 → 行高变化 → 果冻屏（用户实测）。
+    private var naturalSize: CGSize? {
+        if let loaded, loaded.size.width > 0, loaded.size.height > 0 { return loaded.size }
+        if let cached = ImageNaturalSizeCache.size(for: image.url), cached.width > 0 { return cached }
+        return nil
+    }
+
     /// 按图片真实比例，算出「装进 maxWidth×maxHeight 上限」的显示尺寸。
     /// ⚠️ `RemoteImage` 是 UIViewRepresentable，无固有尺寸传给 SwiftUI —— 不显式定 frame
     /// 就会摊成一大坨。必须由这里按真实比例给定。
     private var displaySize: CGSize {
         if square { return CGSize(width: maxWidth, height: maxWidth) }
-        guard let loaded, loaded.size.width > 0, loaded.size.height > 0 else {
-            return CGSize(width: 200, height: 150)   // 未加载时的占位比例
+        guard let natural = naturalSize else {
+            return CGSize(width: 200, height: 150)   // 从未加载过时的占位比例
         }
-        let natural = loaded.size
         var width = min(natural.width, maxWidth)
         var height = width * natural.height / natural.width
         if height > maxHeight {
@@ -222,7 +315,18 @@ struct MessageImage: View {
 
     var body: some View {
         let url = AppConfig.mediaURL(image.url)
-        RemoteImage(url: url, onLoad: { loaded = $0 })
+        #if DEBUG
+        // 诊断：跟踪 displaySize/naturalSize 的来源与变化（占位→缓存→解码），
+        // 与 InvertedMessageList 的离屏测量值对账。同一 key 只在签名变化时打一行。
+        let src = loaded != nil ? "loaded" : (ImageNaturalSizeCache.size(for: image.url) != nil ? "cache" : "placeholder")
+        let nat = naturalSize ?? .zero
+        let sig = "\(src) disp=\(displaySize.width)x\(displaySize.height) nat=\(nat.width)x\(nat.height)"
+        let _ = imgDebugTrace(key: ImageNaturalSizeCache.normalizedKey(image.url), sig: sig)
+        #endif
+        RemoteImage(url: url, onLoad: { img in
+            loaded = img
+            ImageNaturalSizeCache.record(img.size, for: image.url)   // 记住尺寸，后续复用不再重排
+        })
             .frame(width: displaySize.width, height: displaySize.height)
             .clipShape(.rect(cornerRadius: 14))
             .overlay {

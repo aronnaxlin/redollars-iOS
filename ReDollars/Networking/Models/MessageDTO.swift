@@ -39,10 +39,17 @@ struct MessageDTO: Codable, Hashable, Sendable, Identifiable {
     let editedAt: String?
     let originalContent: String?
     let replyDetails: ReplyDetails?
+    /// 消息反应。后端 `messageService` 按 `message_id` 聚合 `message_reactions` 表。
+    let reactions: [Reaction]?
 
     /// 客户端发送时登记的 tempId，后端在广播时回填。
     /// ⚠️ 挂在**消息对象内**，不是帧级 —— 乐观气泡按此替换（`SPIKE.md` §3）。
     let tempID: String?
+
+    /// 图片元数据：`url → {width,height}`（后端 `messageService` 从 `image_metadata` 表附带）。
+    /// ⚠️ 用途：让图片 cell **加载前就知道真实尺寸**、行高稳定，消除「占位→真图」重排的果冻屏。
+    /// 首次 WS 广播可能没有（scraper 稍后补），REST 历史消息有 —— 滚动看历史正好命中。
+    let imageMeta: [String: ImageMeta]?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -61,7 +68,30 @@ struct MessageDTO: Codable, Hashable, Sendable, Identifiable {
         case editedAt = "edited_at"
         case originalContent = "original_content"
         case replyDetails = "reply_details"
+        case reactions
         case tempID = "tempId"
+        case imageMeta = "image_meta"
+    }
+}
+
+/// 单张图片的尺寸元数据。width/height 用可选 `Double` —— DB 列可空，缺失时不因它拖垮整条消息解码。
+struct ImageMeta: Codable, Hashable, Sendable {
+    let width: Double?
+    let height: Double?
+}
+
+/// 消息反应（表情回应）。
+struct Reaction: Codable, Hashable, Sendable {
+    let emoji: String
+    let userId: Int
+    let nickname: String
+    let avatar: String?
+
+    enum CodingKeys: String, CodingKey {
+        case emoji
+        case userId = "user_id"
+        case nickname
+        case avatar
     }
 }
 
@@ -99,7 +129,18 @@ extension MessageDTO {
             bangumiId: bangumiId, nickname: nickname, avatar: avatar, color: color,
             isHTML: isHTML, kind: kind, replyToID: replyToID, isDeleted: true,
             editedAt: editedAt, originalContent: originalContent,
-            replyDetails: replyDetails, tempID: tempID
+            replyDetails: replyDetails, reactions: reactions, tempID: tempID, imageMeta: imageMeta
+        )
+    }
+
+    /// 更新反应数组（其余字段原样）。
+    func withReactions(_ newReactions: [Reaction]) -> MessageDTO {
+        MessageDTO(
+            id: id, dbId: dbId, uid: uid, message: message, timestamp: timestamp,
+            bangumiId: bangumiId, nickname: nickname, avatar: avatar, color: color,
+            isHTML: isHTML, kind: kind, replyToID: replyToID, isDeleted: isDeleted,
+            editedAt: editedAt, originalContent: originalContent,
+            replyDetails: replyDetails, reactions: newReactions, tempID: tempID, imageMeta: imageMeta
         )
     }
 }

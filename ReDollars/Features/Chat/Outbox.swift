@@ -65,7 +65,9 @@ extension OutboxEntry {
             editedAt: nil,
             originalContent: nil,
             replyDetails: nil,
-            tempID: id
+            reactions: nil,
+            tempID: id,
+            imageMeta: nil
         )
     }
 }

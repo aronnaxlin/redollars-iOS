@@ -20,6 +20,8 @@ enum MessageGrouping {
         enum Kind: Hashable {
             case timeSeparator(Date)
             case message(MessageDTO)
+            /// 未读分隔线（「以下是新消息」）。
+            case unreadDivider
         }
 
         let id: String
@@ -31,6 +33,11 @@ enum MessageGrouping {
         /// 是否为当前用户发出（决定左右对齐）
         let isOutgoing: Bool
 
+        /// 快捷取消息（非消息类型返回 nil）。
+        var message: MessageDTO? {
+            if case .message(let m) = kind { m } else { nil }
+        }
+
         /// 由消息 id 反推 `Item.id`，供 `ScrollViewProxy.scrollTo` 定位用。
         /// ⚠️ 必须与 `build(from:currentUID:)` 里消息项的 id 生成方式保持一致。
         static func messageID(_ messageID: Int64) -> String {
@@ -38,13 +45,30 @@ enum MessageGrouping {
         }
     }
 
-    static func build(from messages: [MessageDTO], currentUID: Int64?) -> [Item] {
+    /// - Parameters:
+    ///   - messages: 正序消息列表。
+    ///   - currentUID: 当前用户 uid（用于左右对齐）。
+    ///   - firstUnreadID: 最早未读消息 id。非 nil 时在该消息**之前**插入未读分隔线。
+    static func build(from messages: [MessageDTO], currentUID: Int64?, firstUnreadID: Int64? = nil) -> [Item] {
         var items: [Item] = []
         items.reserveCapacity(messages.count + messages.count / 8)
 
         for (index, message) in messages.enumerated() {
             let previous = index > 0 ? messages[index - 1] : nil
             let next = index + 1 < messages.count ? messages[index + 1] : nil
+
+            // 未读分隔线：在最早未读消息之前插入（每条会话只出现一次）。
+            if let firstUnreadID, message.id.value == firstUnreadID {
+                items.append(
+                    Item(
+                        id: "unread-divider",
+                        kind: .unreadDivider,
+                        isGroupStart: false,
+                        isGroupEnd: false,
+                        isOutgoing: false
+                    )
+                )
+            }
 
             if needsSeparator(previous: previous, current: message) {
                 let date = message.sentAt

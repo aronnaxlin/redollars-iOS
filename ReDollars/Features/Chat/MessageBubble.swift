@@ -16,6 +16,15 @@ struct MessageBubble: View {
     var onDiscard: ((String) -> Void)?
     /// 点击回复预览时跳到原消息（若已加载）。
     var onJumpToMessage: ((Int64) -> Void)?
+    /// 切换消息反应（messageId, emoji）。
+    var onToggleReaction: ((Int64, String) -> Void)?
+    /// 当前登录用户 UID（用于反应高亮）。
+    var currentUID: Int64?
+    /// 长按气泡，上报消息项和气泡在窗口中的 frame（由 InvertedMessageList 统一触发）。
+    var onLongPress: ((MessageGrouping.Item, CGRect) -> Void)?
+
+    /// 快捷反应（对照 preact `CONTEXT_MENU_REACTIONS`）
+    private static let quickReactions = ["(bgm67)", "(bgm63)", "(bgm38)", "(bgm124)", "(bgm46)", "(bgm106)"]
 
     private var isOutgoing: Bool { item.isOutgoing }
 
@@ -51,6 +60,15 @@ struct MessageBubble: View {
                 bubble
                     .opacity(isPendingDelivery ? 0.6 : 1)
 
+                // 反应条（有反应才显示）
+                if let reactions = message.reactions, !reactions.isEmpty {
+                    ReactionBar(
+                        reactions: reactions,
+                        currentUID: currentUID,
+                        onToggle: { emoji in onToggleReaction?(message.id.value, emoji) }
+                    )
+                }
+
                 // 编辑提示（撤回态不显示 —— 撤回也会写 edited_at）
                 if message.isEdited, message.isDeleted != true {
                     Text("已编辑")
@@ -82,6 +100,9 @@ struct MessageBubble: View {
         .padding(.horizontal, 12)
         // 组间留白明显大于组内；组内也不要贴死，留一点呼吸感
         .padding(.top, item.isGroupStart ? 8 : 3)
+        // 长按 + 左滑回复手势都由 InvertedMessageList 的 UIKit 识别器统一处理，
+        // ⚠️ **这里不挂任何 SwiftUI 手势** —— 每个 cell 一个 DragGesture 会与列表的 pan
+        // 竞争仲裁，滚动起手一顿一顿的（用户实测「进 Phase3 后上下滑不跟手」的根因）。
     }
 
     // MARK: - 组件

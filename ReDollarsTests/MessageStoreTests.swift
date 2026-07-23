@@ -21,7 +21,7 @@ struct MessageStoreTests {
             message: message, timestamp: FlexInt64(1_784_500_000 + id, wasString: true),
             bangumiId: nil, nickname: nil, avatar: nil, color: nil, isHTML: nil,
             kind: nil, replyToID: nil, isDeleted: nil, editedAt: nil,
-            originalContent: nil, replyDetails: nil, tempID: nil
+            originalContent: nil, replyDetails: nil, reactions: nil, tempID: nil, imageMeta: nil
         )
     }
 
@@ -70,7 +70,7 @@ struct MessageStoreTests {
             nickname: "Aronnax", avatar: "000/74/41/x.jpg", color: "#d24b4b",
             isHTML: false, kind: "text", replyToID: FlexInt64(6, wasString: true),
             isDeleted: false, editedAt: "2026-07-20T08:11:24.214Z",
-            originalContent: "旧文本", replyDetails: nil, tempID: nil
+            originalContent: "旧文本", replyDetails: nil, reactions: nil, tempID: nil, imageMeta: nil
         )
         await store.save([original])
 

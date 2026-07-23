@@ -19,6 +19,10 @@ actor DollarsSocket {
     private var uid: String?
     private var isStopping = false
 
+    /// 开启 presence 分享后的资料（供 `join` 帧携带）。非 nil 即「已授权分享在线/打字状态」。
+    /// 断线重连时据此重发 join —— 否则重连后打字状态又发不出去了。
+    private var presenceProfile: (name: String?, avatar: String?)?
+
     /// 事件流。调用方持有一份，**App 生命周期内长驻消费**。
     nonisolated let events: AsyncStream<WsEvent>
 
@@ -55,6 +59,20 @@ actor DollarsSocket {
         logger.info("已补发带 uid 的 identify")
     }
 
+    /// 开启 presence 分享：记录资料并立即发 `join`（若已连接）。
+    /// 之后本连接才能收发打字/在线状态（见 `WsCommand.join` 注释）。
+    func enablePresence(uid: String, name: String?, avatar: String?) async {
+        self.uid = uid
+        presenceProfile = (name: name, avatar: avatar)
+        await send(.join(uid: uid, name: name, avatar: avatar))
+        logger.info("已发送 join，开启 presence 分享")
+    }
+
+    /// 关闭 presence 分享（隐私开关关掉时）。后续不再随连接重发 join。
+    func disablePresence() {
+        presenceProfile = nil
+    }
+
     // MARK: - 发送
 
     func send(_ command: WsCommand) async {
@@ -77,9 +95,13 @@ actor DollarsSocket {
         socket.resume()
         logger.info("WS 连接中")
 
-        Task { [uid] in
+        Task { [uid, presenceProfile] in
             if let uid {
                 await self.send(.identify(uid: uid))
+                // 已授权分享 presence → 重发 join，重连后打字/在线状态才继续可用。
+                if let presenceProfile {
+                    await self.send(.join(uid: uid, name: presenceProfile.name, avatar: presenceProfile.avatar))
+                }
             } else {
                 // 未登录也能读，identify 不带 uid
                 await self.sendRaw(#"{"type":"identify"}"#)
