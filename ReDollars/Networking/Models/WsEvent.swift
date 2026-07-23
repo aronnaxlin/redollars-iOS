@@ -15,6 +15,10 @@ enum WsEvent: Sendable {
     /// 消息被编辑。后端 `editMessage` 广播 `{type:"message_edit", payload:<完整消息>}`
     /// （payload 与 `new_messages` 的条目同构，含新正文与 `edited_at`）。
     case messageEdited(MessageDTO)
+    /// 消息被添加反应。`{type:"reaction_add", payload:{message_id, reaction}}`。
+    case reactionAdd(messageId: Int64, reaction: Reaction)
+    /// 消息被移除反应。`{type:"reaction_remove", payload:{message_id, user_id, emoji}}`。
+    case reactionRemove(messageId: Int64, userId: Int64, emoji: String)
     case pong
     /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
     case unhandled(type: String, raw: String)
@@ -57,9 +61,14 @@ enum WsEventDecoder {
         let payload: MessageDTO
     }
 
+    /// ⚠️ typing 帧的用户挂在 `user` 下，字段是 **`id` / `name` / `nickname`**，
+    /// **不是** `uid` / 只有 `nickname`（后端 `publicUser`：`{id, name, nickname, avatar?}`，
+    /// preact `presenceHandlers.handleTypingStart` 读 `user.id` 与 `name || nickname`）。
+    /// 早期写成 `uid` → 永远解不出用户 → 打字指示器从不显示。
     private struct TypingFrame: Decodable {
         struct User: Decodable {
-            let uid: String?
+            let id: String?
+            let name: String?
             let nickname: String?
             let avatar: String?
         }
@@ -92,17 +101,29 @@ enum WsEventDecoder {
         case "typing_start", "typing_stop":
             let frame = try? decoder.decode(TypingFrame.self, from: data)
             let user = WsEvent.TypingUser(
-                uid: frame?.user?.uid,
-                nickname: frame?.user?.nickname,
+                uid: frame?.user?.id,
+                // 与 preact 一致：优先 name，回退 nickname。
+                nickname: frame?.user?.name ?? frame?.user?.nickname,
                 avatar: frame?.user?.avatar
             )
             return type == "typing_start" ? .typingStart(user) : .typingStop(user)
+
+        case "reaction_add":
+            let frame = try decoder.decode(ReactionAddFrame.self, from: data)
+            return .reactionAdd(messageId: frame.payload.messageId, reaction: frame.payload.reaction)
+
+        case "reaction_remove":
+            let frame = try decoder.decode(ReactionRemoveFrame.self, from: data)
+            return .reactionRemove(
+                messageId: frame.payload.messageId,
+                userId: frame.payload.userId,
+                emoji: frame.payload.emoji
+            )
 
         case "pong":
             return .pong
 
         // ── 已知但暂不处理（Phase 3 社交功能，届时再建模，不静默吞、保留 raw 可观测）──
-        // reaction_add / reaction_remove   表情回应   payload:{message_id, reaction / emoji…}
         // read_state_update                已读回执   payload:{user_id, last_read_id}
         // presence_result / presence_update 在线名单   {users:[…]} / {user}
         //                                  iOS 目前只用 online_count_update 的人数，不渲染名单
@@ -114,11 +135,44 @@ enum WsEventDecoder {
     }
 }
 
+/// `reaction_add` 帧形状。
+private struct ReactionAddFrame: Decodable {
+    struct Payload: Decodable {
+        let messageId: Int64
+        let reaction: Reaction
+        enum CodingKeys: String, CodingKey {
+            case messageId = "message_id"
+            case reaction
+        }
+    }
+    let payload: Payload
+}
+
+/// `reaction_remove` 帧形状。
+private struct ReactionRemoveFrame: Decodable {
+    struct Payload: Decodable {
+        let messageId: Int64
+        let userId: Int64
+        let emoji: String
+        enum CodingKeys: String, CodingKey {
+            case messageId = "message_id"
+            case userId = "user_id"
+            case emoji
+        }
+    }
+    let payload: Payload
+}
+
 /// 客户端 → 服务端的 WS 帧。
 enum WsCommand: Sendable {
     /// ⚠️ **必须带 uid**。后端按 uid + 内容哈希登记 pending_message，
     /// 不带 uid 时 tempId 永不回传，闭环静默失败（`SPIKE.md` §2 坑 4）。
     case identify(uid: String)
+    /// **加入（开启 presence 分享）**。后端 `hub.join` 会 `identify(uid)` 并置 `sharePresence=true`，
+    /// 之后本连接的 typing/presence 帧才会被广播并归属到本人（`hub.sendTyping` 前置：
+    /// `ws.data.uid && ws.data.sharePresence`）。只发 identify 的连接**收不到也发不出**打字状态。
+    /// name/avatar 供他人显示「XX 正在输入…」，缺省时后端回退成 uid。
+    case join(uid: String, name: String?, avatar: String?)
     case ping
     /// 发送前登记乐观气泡。**必须先于发帖**，后端窗口 10 秒。
     case pendingMessage(tempID: String, content: String)
@@ -130,6 +184,11 @@ enum WsCommand: Sendable {
         switch self {
         case .identify(let uid):
             return Self.encode(["type": "identify", "uid": uid])
+        case .join(let uid, let name, let avatar):
+            var user: [String: String] = ["id": uid]
+            if let name, !name.isEmpty { user["name"] = name }
+            if let avatar, !avatar.isEmpty { user["avatar"] = avatar }
+            return Self.encodeObject(["type": "join", "user": user])
         case .ping:
             return #"{"type":"ping"}"#
         case .pendingMessage(let tempID, let content):
@@ -144,6 +203,11 @@ enum WsCommand: Sendable {
     }
 
     private static func encode(_ dict: [String: String]) -> String {
+        encodeObject(dict)
+    }
+
+    /// 允许嵌套对象（join 的 `user` 是嵌套 dict）。
+    private static func encodeObject(_ dict: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let json = String(data: data, encoding: .utf8) else {
             return "{}"

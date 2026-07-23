@@ -47,4 +47,26 @@ enum Smilies {
     private static func pad(_ value: Int, _ width: Int) -> String {
         String(format: "%0\(width)d", value)
     }
+
+    /// 解析表情 token（如 `(bgm42)`、`(musume_07)`）→ 完整图片 URL。
+    /// 对照 Android `Smilies.urlFor` / preact `getSmileyUrl`。
+    static func urlFor(_ token: String) -> URL? {
+        // (musume_XX) / (blake_XX)
+        if let match = token.range(of: #"^\((musume_|blake_)(\d+)\)$"#, options: .regularExpression) {
+            let inner = String(token[match].dropFirst().dropLast())
+            let parts = inner.split(separator: "_")
+            guard parts.count == 2, let id = Int(parts[1]) else { return nil }
+            let prefix = String(parts[0]) + "_"
+            guard let path = largeURL(prefix: prefix, id: id) else { return nil }
+            return URL(string: "https://lain.bgm.tv" + path)
+        }
+        // (bgmXX)
+        if let match = token.range(of: #"^\(bgm(\d+)\)$"#, options: .regularExpression) {
+            let digits = String(token[match].dropFirst(4).dropLast())
+            guard let id = Int(digits) else { return nil }
+            guard let path = bgmURL(id: id) else { return nil }
+            return URL(string: "https://lain.bgm.tv" + path)
+        }
+        return nil
+    }
 }

@@ -75,6 +75,28 @@ actor RestClient {
         try await getBareArray("messages/context/\(id.description)", query: [:])
     }
 
+    /// 搜索消息。后端返回 `{"status":true,"results":[...],"hasMore":bool}`。
+    /// 支持 `user:xxx` / `from:xxx` 前缀按用户过滤。
+    func searchMessages(query: String, limit: Int = 50, offset: Int = 0) async throws -> (results: [MessageDTO], hasMore: Bool) {
+        struct SearchEnvelope: Decodable {
+            let status: Bool
+            let results: LenientArray<MessageDTO>
+            let hasMore: Bool
+        }
+        let (data, response) = try await request("search", query: [
+            "q": query,
+            "limit": String(limit),
+            "offset": String(offset),
+        ])
+        try Self.ensureHTTPOK(response)
+        do {
+            let envelope = try decoder.decode(SearchEnvelope.self, from: data)
+            return (envelope.results.elements, envelope.hasMore)
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
     /// 发帖兜底确认。
     ///
     /// `pending_message` 的 tempId 回传是主路径；本端点是它失效时的补救
@@ -105,6 +127,129 @@ actor RestClient {
         } catch {
             throw RestError.decoding(error)
         }
+    }
+
+    // MARK: - 反应
+
+    /// 切换消息反应。后端 `messagesApi.ts` toggleReaction：
+    /// 同用户同 emoji → 删除；同用户不同 emoji → 替换；无记录 → 新增。
+    /// 返回 `{"status":true,"action":"added|replaced|removed","data":<reaction>}`。
+    func toggleReaction(messageId: Int64, emoji: String, userId: Int64, nickname: String) async throws -> String {
+        struct ToggleEnvelope: Decodable {
+            let status: Bool
+            let action: String
+            let data: Reaction?
+        }
+
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/\(messageId)/reactions"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "user_id": userId,
+            "nickname": nickname,
+            "emoji": emoji,
+        ])
+
+        let (data, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
+        do {
+            return try decoder.decode(ToggleEnvelope.self, from: data).action
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    // MARK: - 撤回 / 编辑自己的消息
+
+    /// 撤回自己的消息。`DELETE /messages/{id}`，**需 Bearer**（后端校验 uid 归属，
+    /// 置 `is_deleted=TRUE`、清空正文并广播 `message_delete`）。非本人发的会 403。
+    func deleteMessage(id: Int64) async throws {
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/\(id)"))
+        request.httpMethod = "DELETE"
+        let (_, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
+    }
+
+    /// 编辑自己的消息。`PUT /messages/{id}`，body `{content}`，**需 Bearer**。
+    /// 成功后端广播 `message_edit`（完整新消息），本地由 WS 就地替换。
+    func editMessage(id: Int64, content: String) async throws {
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/\(id)"))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["content": content])
+        let (_, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
+    }
+
+    // MARK: - 已读状态
+
+    /// 拉取当前已读位置。`{"status":true,"last_read_id":N}`。
+    func getReadState(userId: Int64) async throws -> Int64 {
+        struct ReadStateEnvelope: Decodable {
+            let status: Bool
+            let lastReadId: Int64
+            enum CodingKeys: String, CodingKey {
+                case status
+                case lastReadId = "last_read_id"
+            }
+        }
+        let (data, response) = try await request("messages/read", query: ["user_id": String(userId)])
+        try Self.ensureHTTPOK(response)
+        do {
+            return try decoder.decode(ReadStateEnvelope.self, from: data).lastReadId
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    /// 上报已读位置（只增不减）。
+    func updateReadState(userId: Int64, lastReadId: Int64) async throws {
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("messages/read"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "user_id": userId,
+            "last_read_id": lastReadId,
+        ])
+        let (_, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
+    }
+
+    // MARK: - 通知
+
+    /// 拉取未读通知列表。`{"status":true,"notifications":[...]}`。
+    func notifications(userId: Int64) async throws -> [AppNotification] {
+        struct NotificationsEnvelope: Decodable {
+            let status: Bool
+            let notifications: [AppNotification]
+        }
+        let (data, response) = try await request("notifications", query: ["uid": String(userId)])
+        try Self.ensureHTTPOK(response)
+        do {
+            return try decoder.decode(NotificationsEnvelope.self, from: data).notifications
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    /// 标记单条通知已读。
+    func markNotificationRead(id: Int64, userId: Int64) async throws {
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("notifications/\(id)/read"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["uid": userId])
+        let (_, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
+    }
+
+    /// 全部标记已读。
+    func markAllNotificationsRead(userId: Int64) async throws {
+        var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("notifications/read-all"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["uid": userId])
+        let (_, response) = try await session.data(for: authorized(request))
+        try Self.ensureHTTPOK(response)
     }
 
     // MARK: - 认证

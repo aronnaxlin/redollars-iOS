@@ -5,7 +5,7 @@
 
 **状态图例**：`[ ]` 未开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞 · `[-]` 已放弃/不做
 
-**最后更新**：2026-07-22 · **当前阶段**：**Phase 2 进行中** —— rymk-auth 授权 + Bearer 已通；
+**最后更新**：2026-07-23 · **当前阶段**：**Phase 2 进行中** —— rymk-auth 授权 + Bearer 已通；
 BBCode 解析/渲染 + 图片查看器（GIF/看大图/保存）已上真机；已修发帖导航竞态、补 WebView host 白名单；
 回底/乱跳彻底重做为**倒置 UITableView**（参考 refs/exyte-chat，UIKit 例外②，真机初步确认 OK）。
 Phase 2 富媒体一批（BMO 表情、图片墙+分页、上传含图片/相册视频/文件/语音、渲染缓存）+
@@ -17,6 +17,68 @@ WS 出站事件已**全量对照后端**：撤回/编辑处理，reaction/已读
 > 修复 BBCode 斜体对中文无效 —— 根因是中文字体无 italic 变体，改用 shear 几何倾斜（`c=-0.25`），
 > 含斜体时走 FlowLayout 流式路径逐 token 渲染，斜体/非斜体混排且各自独立变换。
 下一步：补「主动撤回/编辑自己消息」入口 + Phase 3 社交（reaction、已读、通知）。
+> 🛠 **2026-07-22 第四轮（接手半成品 Phase 3）**：回复（长按+左滑）、编辑/撤回自己消息、搜索挪进三点菜单、
+> 打字状态收发（修 typing 字段名 + 补 join「授权」握手）、长按菜单从独立 UIWindow 改为应用内覆盖层
+> （治「发灰+点不动」）、去掉转发、修 reaction 空昵称 400。**编译通过 + 55 测试全过**。
+> 🛠 **2026-07-22 第五轮（真机反馈修正）**：① 左滑回复**方向反了** → 改用 `.global` 坐标系判向
+> （倒置表把 `.local` 平移符号翻转了）；② **快捷贴表情内嵌** bundle（`Resources/QuickEmoji/*.gif`，
+> 弱网不再卡）；③ **性能**：`refreshOwnProfileFromMessages` 拿到本人昵称后不再每次重建都全表扫；
+> ④ 补动画：打字指示器进出 / 反应芯片增删 / 回复条进出。**已装真机。**
+> 🛠 **2026-07-22 第六轮（真机反馈修正）**：① 快捷贴表情**点了没反应** → 根因内嵌 `AnimatedImageView`
+> （UIImageView）吞点击，`EmojiIcon` 整体 `allowsHitTesting(false)` 让点击穿透回 Button；
+> ② **全局缺按下反馈** → `PressableButtonStyle`/`MenuRowButtonStyle`（按下缩放+变淡/整行高亮），
+> 套到长按菜单行、反应芯片、快捷表情、回底/提及钮、发送钮；③ 左滑回复箭头对**己方右对齐消息被裁**
+> → 图标改钉在整行右缘固定位；④ 左滑回复**方向反了**（第五轮改了 SwiftUI 版仍不稳）→ 见下条彻底重做。
+> 🛠 **2026-07-22 第七轮（滚动不跟手 + 搜索跳转）**：
+> ⑧ **「进 Phase3 后上下滑不跟手」根因** = 每个 cell 挂了一个 SwiftUI `DragGesture`（左滑回复），
+>    与列表 pan 竞争仲裁 → 起手一顿。先撤掉 per-cell SwiftUI 手势（上下滑立刻恢复跟手）。
+>    左滑回复几经折腾（自绘 pan + 冻结滚动 + 低阈值识别器）仍卡/有延迟 —— **最终照 refs/exyte-chat
+>    UIList 用 `UITableView` 原生 `leadingSwipeActionsConfigurationForRowAt`**（UIKit 驱动，顺滑不卡）：
+>    倒置表旋 180° 故物理左滑对应 UIKit `leading` 边、图标预旋转 180° 保持正立、
+>    `performsFirstActionWithFullSwipe` 快速左滑到底即回复。**别再回退到自绘 pan**（试过，都卡）。
+> ⑨ **搜索结果点击不跳** = 目标常不在已加载窗口，`scrollToRow` 找不到。新增 `ChatStore.loadContextIfNeeded`
+>    （`GET /messages/context/{id}` 合并）→ `ChatScreen.jump(to:)` 先拉上下文再滚。搜索/通知/回复引用共用。
+> 🛠 **2026-07-22 第八轮（Liquid Glass 透视 —— Telegram 式悬浮输入栏）**：先查成熟实现：
+>    exyte 是 `VStack{list; input}` 叠放（非透视）；**Telegram 才是「列表铺满全屏 + 底部 inset =
+>    输入栏+键盘 + 半透明面板浮于其上」**，据此重做（红底测试已确认内容延伸到输入栏后方、透过玻璃可见）：
+>    ① `ChatScreen` 输入栏从 `safeAreaInset` 改为 `ZStack` 内悬浮，列表 `.ignoresSafeArea(.all,.bottom)`
+>       铺满全屏，输入栏不忽略键盘 → 随键盘上浮；量列表底缘与输入栏顶端之差得 `bottomInset`。
+>    ② `InvertedMessageList` 加 `bottomInset` → `contentInset.top`（旋转后即视觉底部）；
+>       **贴底/回底基准从 `0` 改为 `-adjustedContentInset.top`**（对照 exyte `minOffset`），
+>       apply/updateUIView/scrollViewDidScroll 全部改用 `restingOffsetY`；输入栏长高/键盘升降时
+>       更新 inset 并把贴底态同步顶到新基准。回底/提及钮抬到输入栏之上（padding += bottomInset）。
+> 🛠 **2026-07-22 第九轮（玻璃透视三个真机回归）**：靠真机黄框读数（`inset=50 listB=898 compT=848`）定位：
+>    ① 冷启动最新消息钻到底 + 回底钮重叠 = `bottomInset` 少算 34pt（Home 指示条）——`.frame(in:.global).maxY`
+>       只到安全区下边界，倒置表实际画到真屏幕底。**补 `+ safeAreaInsets.bottom`** 得真底，另 +8pt 留缝。
+>    ② 「果冻屏」= 自适应行高的估算(60)与真高对不上 + **图片加载后 cell 重排**（`MessageImage` 占位
+>       200×150 → 加载后真比例，每次滚进视野重排一次）。加 `heightCache`（`estimatedHeightForRowAt`
+>       返回实测高）+ **`ImageNaturalSizeCache`**（会话级记住原图尺寸，cell 一创建就用正确尺寸、不再重排）。
+>       另去掉贴底时每帧 `messages.map.max()` 的 O(n) 扫描（改 `messages.last`）。
+> ⏳ **待真机确认**：果冻屏是否消（首次滚过含图消息可能仍settle一次，之后应顺）；键盘升降联动；键盘收起时机。
+> ⛔ **2026-07-23 滚动卡顿/行高抖动/气泡截断未解，转交新会话** —— 见根目录 **`SCROLL_HANDOFF.md`**。
+>    做了玻璃悬浮输入栏后出现：向下滚卡顿、向上翻历史行高变+气泡截断风险。已试并放弃：精确测高（重叠）、
+>    `estimatedRowHeight=0`（重叠）/`=60`（抖）、`willDisplay` 记高度缓存（截断）。当前是「不重叠但仍卡」的可用基线
+>    （版本号跳过 O(n) + 滚动中推迟 apply + image_meta 预热图片尺寸）。方向建议：对照 `refs/exyte-chat` UIList 的
+>    **reloadData + 精确偏移保存 + CATransaction**（我们用 diffable + 锚定 delta 可能不够精确），及 `refs/telegram-ios` 的精确布局。
+> 🛠 **2026-07-23 第十轮（接手滚动卡顿，按交接方向修）**：三处修复，编译通过、**已装真机待手感确认**：
+>    ① **image_meta 缓存键错位（已验证的根因）**：后端生成键时剥了 query（`messageService` 里 `url.split('?')[0]`），
+>       iOS 却用 BBCode 里的完整 URL 查 → 带 query 的图永远 miss → 占位 200×150 → 解码后重排 → 行高抖/截断风险。
+>       `ImageNaturalSizeCache` 键统一剥 query（populate / 查询 / record 同一口径）。
+>    ② **apply() 包禁动画事务**（补 exyte parity）：`CATransaction.setDisableActions(true)` + `UIView.performWithoutAnimation`
+>       裹住「换数据 + layoutIfNeeded + 还原偏移」整段 —— 自适应行高校正与偏移还原不再被隐式动画插帧。
+>    ③ 本地发图上传时用已知像素尺寸预热缓存（自己发的图 WS 首播无 image_meta 也行高一出生就正确）。
+> ⏳ **待真机确认**：向下滚卡顿、翻历史行高变/截断是否消。若仍卡，下一步是 Telegram 式精确行高（交接 §6.3）。
+> 🛠 **2026-07-23 第十一轮（根因锁定：自适应估算校正 → 钉死行高）**：真机反馈「滚动中气泡乱跳、间距变化」
+>    未解 → 根因不是数据更新路径，而是 `estimatedRowHeight=automaticDimension` 的**滚动平均估值**对混合内容
+>    （44pt 文字 ↔ 300pt 图片）永远估不准，**每行进视口都触发一次高度校正、推动可见行**。用户授权 UIKit 特例③。
+>    对照 refs/telegram-ios（全量精确布局 + 同步事务）做平价替代——内容仍 SwiftUI 渲染，只把行高钉死：
+>    ① `heightForRowAt` = 离屏 `UIHostingController` 按真实表宽量精确高（复用单 controller、`.id(item)` 隔离 @State、
+>       traitOverrides 对齐深浅色/动态字体）+ 缓存；校正只发生在视口外边缘，可见行永不被推动。
+>    ② `estimatedHeightForRowAt` = 已测量的精确值 / 按类型粗估（只管离屏 contentSize 预排）。
+>    ③ 上次精确测高失败（量偏小→重叠）的根因是**异步图片**；现有 image_meta/上传预热覆盖，漏网的由
+>       `.imageNaturalSizeDidChange` 通知 → 定位引用行 → 作废钉高 → begin/endUpdates 重查 + 锚定还原（滚动中攒着）。
+>    ④ reconfigure 后 begin/endUpdates 强制可见行重查高；动态字体变化全量重量；跳转消息加二段无声校正
+>       （首跳走粗估几何可能偏）。**编译通过、已装真机，待手感确认。**
 
 > 🎯 **R1（WebView 同源发帖，全项目最高风险）已验证可行** —— 架构主干成立。
 >
@@ -702,18 +764,44 @@ WebView + cookie **渲染进 List** → 崩。即触发条件是**两者同屏�
 
 **完成标准**：功能追平 Android 版（推送除外）。到此即"完成"。
 
-- [ ] 回复（quote）
-- [ ] 编辑 / 删除自己的消息
-- [ ] Reactions：picker + chips + WS 增量（`reaction_add`/`reaction_remove`）
-- [ ] 应用内通知列表 + 已读 / 全部已读
+> 🛠 **2026-07-22 接手上一轮半成品，修 + 补一批（编译通过 + 全测试通过，⚠️ 待真机验证）**：
+> 承接用户反馈的 5 点。根因与改动见下方各条 `[~]`。**均未经真机验证**，故记 `[~]` 不记 `[x]`。
+
+- [~] **回复（quote）** —— 编译通过，待真机。①长按菜单「回复」②**气泡左滑快捷回复**（`MessageBubble`
+      横向 `DragGesture`：横向主导才跟手、越阈值触感+触发、回弹；倒置表里物理左滑==本地 +width）。
+      输入栏上方显示克制样式引用条（细竖线+昵称+一行预览+关闭）。发送前缀 `[quote=<id>][/quote]`
+      （对照 android/preact），**在登记 pending_message 之前拼好**保证 tempId 哈希一致。
+- [~] **编辑 / 删除自己的消息** —— 编译通过，待真机。长按菜单「编辑」（预填原文、`PUT /messages/{id}`）、
+      「撤回」（`DELETE /messages/{id}`）；均需 Bearer，故仅**本人消息且已授权后端**时出现。
+      成功后端广播 `message_edit`/`message_delete`，本地由既有 WS 处置就地更新，不做乐观改。
+- [~] **Reactions** —— 编译通过，待真机。picker/chips/WS 增量本已在；本轮**修 bug**：
+      `toggleReaction` 早期传 `nickname:""` → 后端 `!nickname` 直接 400，**反应一律失败**。
+      改传本人昵称（未知回退 uid）。长按菜单 6 枚快捷表情 + 「更多表情」→ `ReactionPickerSheet`。
+- [ ] 应用内通知列表 + 已读 / 全部已读（上一轮已建 `NotificationsSheet`/bell，本轮未动，待验证）
 - [ ] 通知跳转到原消息（用 `GET /messages/context/{id}`）
-- [ ] 全文搜索 sheet
+- [~] **全文搜索 sheet** —— 编译通过，待真机。**从诡异的 `.searchable` 抽屉挪进三点菜单**
+      → `SearchSheet`（独立搜索框 + 结果列表 + 点击跳转，复用 `scrollToMessage` 基建）。
 - [ ] @提及自动补全
 - [ ] 用户资料卡（含聊天统计）
 - [ ] 按用户屏蔽 + 管理界面
 - [ ] 收藏表情
-- [ ] typing indicator + presence 订阅（在线人数需 1s 节流）
+- [~] **typing indicator + presence** —— 编译通过，待真机。**修两处根因 + 补发送**：
+      ① 收：typing 帧用户挂 `user.id`/`user.name`（后端 `publicUser`），iOS 早期解 `user.uid`/`nickname`
+         → 永远解不出 → 指示器从不显示。改解 `id` + `name??nickname`（对照 preact `presenceHandlers`）。
+      ② 「授权」根因：后端 `sendTyping` 前置 `uid && sharePresence`，而 `sharePresence` **只由 WS `join` 帧置真**，
+         光 `identify` 不行 → 之前既发不出也（对别人而言）不被广播。补 `WsCommand.join`
+         （`DollarsSocket.enablePresence`，断线重连自动重发），登录即开启（默认 `sharePresence=true`）。
+      ③ 发：输入栏内容变化 → `store.noteTypingActivity`（首次 typing_start，2.5s 空闲/发送即 stop，对照 android）。
+      ⚠️ presence **在线名单**订阅（presence_subscribe/query）仍未做，iOS 只用 online_count。
 - [ ] 账户面板（Bangumi 登录态 + JWT 状态）
+- [~] **长按操作菜单重做（修「发灰 + 点不动」）** —— 编译通过，待真机。根因：旧实现挂
+      `windowLevel=.alert+1` 的独立 `UIWindow`，① `.ultraThinMaterial` 无底层可采样 → 死灰；
+      ② 非 key 覆盖窗口里 SwiftUI 手势收不到触摸 → 按下无反应。**改为 App 自身窗口内的 SwiftUI
+      覆盖层**（`MessageActionMenu`，暗色蒙层 + 快捷表情条 + 操作列表，材质有内容可采样、命中正常）。
+      **移除「转发」**（本项目无转发）。删 `MessageMenuManager`/`MessageMenuOverlayView`。
+- [ ] **WS 事件对照复核** —— 本轮逐条核对后端 `hub.broadcast`：`new_messages`/`message_delete`/
+      `message_edit`/`reaction_add`/`reaction_remove`/`typing_*`/`online_count`/`pong` 形状均已对上
+      （修了 typing 一处字段名）。`read_state_update`/`presence_*`/`notification` 仍按 `.unhandled` 保留。
 
 ## Phase 4 — 打磨（无固定终点，按需迭代）
 

@@ -15,7 +15,7 @@ struct MessageGroupingTests {
             timestamp: FlexInt64(Int64(1_784_500_000 + offset), wasString: true),
             bangumiId: nil, nickname: "u\(uid)", avatar: nil, color: nil,
             isHTML: nil, kind: "text", replyToID: nil, isDeleted: nil,
-            editedAt: nil, originalContent: nil, replyDetails: nil, tempID: nil
+            editedAt: nil, originalContent: nil, replyDetails: nil, reactions: nil, tempID: nil, imageMeta: nil
         )
     }
 
