@@ -97,7 +97,13 @@ final class ChatMessageContentView: UIView {
 
         for element in layout.elements {
             let view = makeView(for: element.kind)
-            view.frame = element.frame
+            var frame = element.frame
+            // ⚠️ 文本视图靠 `draw(_:)` 手绘，UIKit 会把绘制裁到视图 bounds。CJK 字形（病/房）
+            // 的**墨迹**能比排版下缘再低 1–2px → 正好被 bounds 切掉一点。给文本视图**只在
+            // 绘制上**向下多留 4pt（顶端不动、行高不变；这 4pt 落在气泡 7pt 下内边距/引用
+            // 8pt 内边距里，透明不可见）→ 墨迹有余量、不再被裁。
+            if case .text = element.kind { frame.size.height += 4 }
+            view.frame = frame
             addSubview(view)
             elementViews.append(view)
         }
