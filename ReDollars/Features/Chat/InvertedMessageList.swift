@@ -529,7 +529,9 @@ struct InvertedMessageList: UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isApplying, let tableView = scrollView as? UITableView else { return }
             let resting = restingOffsetY(tableView)
-            let distance = max(0, scrollView.contentOffset.y - resting)
+            // ⚠️ 传**原始**距底距离（贴底橡皮筋时为负，不 clamp）——上层靠「距离在变小」
+            // 判断用户往底部方向拖动（表情面板像键盘一样拖动收起）。store 侧阈值判断不受影响。
+            let distance = scrollView.contentOffset.y - resting
             onScroll(distance)
             let maxOffset = scrollView.contentSize.height - scrollView.bounds.height
             if maxOffset > 0, scrollView.contentOffset.y >= maxOffset - 600 {

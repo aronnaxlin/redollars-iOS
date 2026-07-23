@@ -95,7 +95,7 @@ struct SmileyPicker: View {
                     Button {
                         withAnimation(.snappy(duration: 0.2)) { tabIndex = index }
                     } label: {
-                        let content = HStack(spacing: 4) {
+                        HStack(spacing: 4) {
                             SmileyImage(code: group.iconCode)
                                 .frame(width: 22, height: 22)
                             if selected {
@@ -108,12 +108,17 @@ struct SmileyPicker: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        // 未选中走浮动玻璃（用户点名灰底难看）；选中用 tint 淡底胶囊。
-                        if selected {
-                            content.background(.tint.opacity(0.15), in: .capsule)
-                        } else {
-                            content.floatingSurface(in: .capsule, interactive: true)
+                        // ⚠️ 背景只能是**纯填充**（材质/色），不能用 glassEffect ——
+                        // 一排多个 glassEffect 无 GlassEffectContainer 时会拦截点击，
+                        // 真机实测 tab 点不动。ultraThinMaterial 玻璃观感够、且对命中透明。
+                        .background {
+                            if selected {
+                                Capsule().fill(.tint.opacity(0.15))
+                            } else {
+                                Capsule().fill(.ultraThinMaterial)
+                            }
                         }
+                        .contentShape(.capsule)
                     }
                     .buttonStyle(PressableButtonStyle())
                 }

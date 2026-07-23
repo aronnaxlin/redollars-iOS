@@ -15,6 +15,17 @@
 > `ChatMessageCell` 按 frame 摆放，TextKit 测高与渲染同配置。模拟器实测**刚体判据全绿**
 >（慢拖 123 帧 contentSize 恒定、636 帧压力 0 收缩、无截断/重叠）。已装真机待用户验手感。
 > 图片尺寸：后端 image_meta 实测全 null → 占位一次重排（停手后定点做），会话内之后刚体。
+> **同日续（UI 打磨批，用户真机反馈驱动，均模拟器截图验证 + 已装真机）**：
+> ① 回复/编辑条浮动玻璃底（并按用户要求去掉左侧蓝竖条）；② 弃系统 .link 属性改自定义
+> .chatLink（TextKit 强制默认蓝在己方蓝气泡上犯冲，颜色回归可控：己方白/他方 tint）；
+> ③ 图片占位→真尺寸重排加视觉缓冲（图片淡入 0.22s + 行高 0.25s 动画）；
+> ④ **发表情**（对照 Android Composer）：统一 `SmileyPicker` —— `.reactions` 仅 bgm 码
+> （Bangumi 反应不收大表情）、`.composer` 加 Musume/Blake 分节；ReactionPickerSheet 改薄封装
+> （旧 iOS11 风蓝字 tab 一并现代化）；语音挪进「+」菜单；⑤ 输入框改**双键**：表情靠左 +
+> 发送靠右（无内容灰色禁用，不再单键变身）；⑥ 打字指示挪进标题胶囊（默认 Dollars，
+> 有人打字换「XX 正在输入…」，模拟器实测联动）；⑦ 面板与键盘互斥 + **列表拖动即收面板**
+> （倒置表触摸方向语义相反：实测手指向下 = distance 增大，故双向阈值 8pt 判定）；
+> ⑧ 修表情 tab 玻璃背景吞点击（多 glassEffect 无容器拦截手势 → 改 ultraThinMaterial 纯填充）。
 BBCode 解析/渲染 + 图片查看器（GIF/看大图/保存）已上真机；已修发帖导航竞态、补 WebView host 白名单；
 回底/乱跳彻底重做为**倒置 UITableView**（参考 refs/exyte-chat，UIKit 例外②，真机初步确认 OK）。
 Phase 2 富媒体一批（BMO 表情、图片墙+分页、上传含图片/相册视频/文件/语音、渲染缓存）+

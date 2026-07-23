@@ -48,6 +48,10 @@ struct ChatScreen: View {
     @State private var lightboxItem: LightboxItem?
     @State private var videoItem: VideoItem?
     @Environment(\.openURL) private var openURL
+    /// 表情面板开关（状态在此层：列表下拖收起需要滚动回调参与，见 onScroll）。
+    @State private var showSmilies = false
+    /// 上一帧距底距离，判「往底部方向拖」（变小 = 手指下拖 → 像键盘一样收表情面板）。
+    @State private var lastScrollDistance: CGFloat = 0
 
     // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即倒置表的视觉底部内边距。
     @State private var listBottomY: CGFloat = 0
@@ -82,6 +86,7 @@ struct ChatScreen: View {
                 VStack(spacing: 0) {
                     ChatComposer(
                         text: $draft,
+                        showSmilies: $showSmilies,
                         isSending: isSending,
                         uploadToken: rymkAuth.token,
                         replyTarget: replyTarget,
@@ -375,7 +380,14 @@ struct ChatScreen: View {
             itemsVersion: store.displayItemsVersion,
             outboxStates: store.outbox.mapValues(\.state),
             currentUID: store.currentUID,
-            onScroll: { store.updateScrollOffset($0) },
+            onScroll: { distance in
+                store.updateScrollOffset(max(0, distance))
+                // 面板开着时在列表上明显拖动（任意方向）→ 像键盘一样收起（对照 Telegram）。
+                // ⚠️ 倒置表连触摸方向语义都是反的（实测手指向下 = distance 增大 = 翻历史），
+                // 判方向不可靠也无必要 —— 双向都收。
+                if showSmilies, abs(distance - lastScrollDistance) > 8 { showSmilies = false }
+                lastScrollDistance = distance
+            },
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
             scrollToMessageToken: scrollToMessageToken,
@@ -538,6 +550,9 @@ struct ChatScreen: View {
 private struct ChatComposer: View {
 
     @Binding var text: String
+    /// 表情面板开关。与键盘互斥：开面板收键盘、键盘弹出收面板（对照 Android Composer）。
+    /// **状态归 ChatScreen**：列表下拖收起（像键盘）需要滚动回调能改它。
+    @Binding var showSmilies: Bool
     let isSending: Bool
     /// 图片上传用的后端 Bearer JWT（来自 rymk-auth 授权）。未授权时图片上传会被服务器拒。
     let uploadToken: String?
@@ -557,8 +572,6 @@ private struct ChatComposer: View {
     @State private var showFileImporter = false
     @State private var uploadStatus: String?
     @State private var recorder = VoiceRecorder()
-    /// 表情面板开关。与键盘互斥：开面板收键盘、键盘弹出收面板（对照 Android Composer）。
-    @State private var showSmilies = false
 
     /// 有没有可发送的内容。**trim 后判空** —— 纯空格不算，不切发送键。
     private var canSend: Bool {
@@ -638,10 +651,6 @@ private struct ChatComposer: View {
     @ViewBuilder
     private var contextStrip: some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(.tint)
-                .frame(width: 3)
-                .frame(maxHeight: .infinity)
             VStack(alignment: .leading, spacing: 1) {
                 if isEditing {
                     Text("编辑消息")
@@ -727,9 +736,13 @@ private struct ChatComposer: View {
                         }
                     }
 
+                    // 双键并排（用户拍板）：表情靠左、发送靠右，发送无内容时灰色禁用。
                     // 固定高度是垂直居中的前提：单行时文本中心在距底 19pt，
                     // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
-                    actionButton
+                    smileyButton
+                        .frame(width: 30, height: 30)
+                        .padding(.bottom, 4)
+                    sendButton
                         .frame(width: 30, height: 30)
                         .padding(.trailing, 3)
                         .padding(.bottom, 4)
@@ -948,42 +961,42 @@ private struct ChatComposer: View {
         }
     }
 
-    /// 右侧动作按钮：空文本时**表情面板开关**（语音已挪进「+」菜单），有内容时发送。
+    /// 表情键（双键之左）：开关表情面板。开面板先收键盘（二者互斥，对照 Android）。
     ///
-    /// ⚠️ **永远是同一个 Button，只换里面的 Image。**
-    /// 绝对不要写成 `if canSend { Button } else { Image }` —— 那会让 HStack 第二个
-    /// 子节点的**结构标识**在两种类型间跳变，SwiftUI 连带重新识别兄弟节点，
-    /// 把紧邻的 `TextField(axis: .vertical)` 一起重建，输入法里尚未上屏的文字直接丢失。
-    /// 症状是「打字打一半图标跳回语音」+「收起键盘输入框清空」。
-    /// 固定 `.frame` 只稳住尺寸，**稳不住标识**，别被它误导。
-    private var actionButton: some View {
+    /// ⚠️ 两个按钮都**常驻**（不随 canSend 增删）—— 结构标识稳定，不会连带重建
+    /// 紧邻的输入框（否则输入法里尚未上屏的文字直接丢失，历史教训见 git blame）。
+    private var smileyButton: some View {
         Button {
-            if canSend {
-                let outgoing = text
-                text = ""
-                onSend(outgoing)
-            } else {
-                // 空文本 → 表情面板开关。开面板先收键盘（二者互斥，对照 Android）。
-                showSmilies.toggle()
-                if showSmilies {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                }
+            showSmilies.toggle()
+            if showSmilies {
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
         } label: {
-            Image(systemName: canSend ? "arrow.up.circle.fill" : "face.smiling")
-                .font(.system(size: canSend ? 28 : 20))
-                // 两种状态样式不同，但**不能**用 if 分支切修饰符（同样会造分支节点）。
+            Image(systemName: "face.smiling")
+                .font(.system(size: 20))
+                .foregroundStyle(showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 发送键（双键之右）：无内容时灰色禁用，有内容点亮。
+    private var sendButton: some View {
+        Button {
+            let outgoing = text
+            text = ""
+            onSend(outgoing)
+        } label: {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 28))
                 .foregroundStyle(
-                    canSend
-                        ? AnyShapeStyle(.white)
-                        : (showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)),
-                    AnyShapeStyle(.tint)
+                    AnyShapeStyle(.white),
+                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)
                 )
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(isSending)
+        .disabled(!canSend || isSending)
         .animation(.snappy(duration: 0.2), value: canSend)
     }
 }
