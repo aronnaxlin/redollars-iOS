@@ -1,5 +1,18 @@
+# Root markdown files (except README.md)
+/*.md
+!/README.md
+
+# Skills and agent directories
+skills/
+.claude/
+.claude/skills
+
 # Reference repos (bare clones + worktree checkouts)
 refs/
+
+# Phase 0 spike (throwaway code + its findings doc) — archived on branch `archive/spike`,
+# not tracked on main going forward. `git checkout archive/spike -- Spike/ SPIKE.md` to recover.
+Spike/
 
 # xcodegen 生成物 —— 事实源是 project.yml，工程文件按需重新生成
 *.xcodeproj/
