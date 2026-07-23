@@ -331,8 +331,11 @@ private final class ContentImageView: UIView {
             let image = await ImageLoader.shared.image(for: url)
             guard !Task.isCancelled, let self, let image else { return }
             self.currentImage = image
+            // 淡入：从占位灰底到图片渐显，配合行高动画消除「硬跳」的割裂感。
+            self.imageView.alpha = 0
             self.imageView.image = image
             if image.images != nil { self.imageView.startAnimating() }
+            UIView.animate(withDuration: 0.22) { self.imageView.alpha = 1 }
             // 学到真实尺寸（EXIF 已应用）→ 未知尺寸的行定点重排（通知驱动）。
             ImageNaturalSizeCache.record(image.size, for: element.urlString)
         }

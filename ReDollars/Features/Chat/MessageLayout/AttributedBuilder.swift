@@ -8,6 +8,13 @@ import UIKit
 ///
 /// ⚠️ 测高与渲染的一致性由 `TextMeasure` 保证：二者用**完全相同**的
 /// NSTextStorage/NSLayoutManager/NSTextContainer 配置（lineFragmentPadding=0）。
+extension NSAttributedString.Key {
+    /// 点击目标（URL）。**不用系统 `.link`** —— TextKit 对 .link 有默认外观干预
+    ///（蓝色），在己方蓝气泡上犯冲且不受 foregroundColor 控制；自定义 key 只承载
+    /// 命中目标，颜色完全由构建时的属性决定。TextKitView.url(at:) 按此 key 命中。
+    static let chatLink = NSAttributedString.Key("chatLink")
+}
+
 enum AttributedBuilder {
 
     struct Style {
@@ -96,14 +103,16 @@ enum AttributedBuilder {
                 var attrs = base(style)
                 attrs[.font] = style.metrics.bodyBold
                 attrs[.foregroundColor] = style.linkColor
-                attrs[.link] = URL(string: "\(AppConfig.bgmHost.absoluteString)/user/\(id)")
+                if let url = URL(string: "\(AppConfig.bgmHost.absoluteString)/user/\(id)") {
+                    attrs[.chatLink] = url
+                }
                 out.append(NSAttributedString(string: "@\(name)", attributes: attrs))
 
             case .link(let url, let label):
                 var attrs = base(style)
                 attrs[.foregroundColor] = style.linkColor
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                if let resolved = AppConfig.mediaURL(url) { attrs[.link] = resolved }
+                if let resolved = AppConfig.mediaURL(url) { attrs[.chatLink] = resolved }
                 out.append(NSAttributedString(string: plain(label), attributes: attrs))
 
             case .hashtag(let tag):
@@ -114,7 +123,7 @@ enum AttributedBuilder {
             case .mediaPlaceholder(let label, let url):
                 var attrs = base(style)
                 attrs[.foregroundColor] = style.linkColor
-                if let resolved = AppConfig.mediaURL(url) { attrs[.link] = resolved }
+                if let resolved = AppConfig.mediaURL(url) { attrs[.chatLink] = resolved }
                 out.append(NSAttributedString(string: label, attributes: attrs))
 
             case .smiley(let path, let isLarge):

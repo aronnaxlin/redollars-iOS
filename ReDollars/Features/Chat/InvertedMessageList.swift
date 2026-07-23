@@ -388,25 +388,38 @@ struct InvertedMessageList: UIViewRepresentable {
         }
 
         /// 定点重配若干行（布局已失效）：快照 reconfigure + 行高重查 + 视口锚定。
-        private func reconfigureRows(_ ids: [String], in tableView: UITableView) {
+        /// `animated` = 行高变化做 0.25s 过渡（图片占位→真尺寸的视觉缓冲，消「硬跳」割裂）。
+        private func reconfigureRows(_ ids: [String], in tableView: UITableView, animated: Bool = false) {
             guard let dataSource else { return }
             let existing = ids.filter { dataSource.indexPath(for: $0) != nil }
             guard !existing.isEmpty else { return }
             let viewport = captureViewport(tableView, forceBottom: false)
             isApplying = true
             defer { isApplying = false }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            UIView.performWithoutAnimation {
-                var snapshot = dataSource.snapshot()
-                snapshot.reconfigureItems(existing)
+
+            var snapshot = dataSource.snapshot()
+            snapshot.reconfigureItems(existing)
+
+            if animated {
                 dataSource.apply(snapshot, animatingDifferences: false)
-                tableView.beginUpdates()
-                tableView.endUpdates()
-                tableView.layoutIfNeeded()
-                restoreViewport(tableView, viewport)
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut]) {
+                    tableView.beginUpdates()
+                    tableView.endUpdates()
+                    tableView.layoutIfNeeded()
+                    self.restoreViewport(tableView, viewport)
+                }
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                UIView.performWithoutAnimation {
+                    dataSource.apply(snapshot, animatingDifferences: false)
+                    tableView.beginUpdates()
+                    tableView.endUpdates()
+                    tableView.layoutIfNeeded()
+                    restoreViewport(tableView, viewport)
+                }
+                CATransaction.commit()
             }
-            CATransaction.commit()
         }
 
         // MARK: 媒体尺寸后补（image_meta 全 null 的现实下，唯一一次不可避免的重排）
@@ -426,7 +439,8 @@ struct InvertedMessageList: UIViewRepresentable {
             }
             guard !ids.isEmpty else { return }
             ids.forEach { layoutCache.removeValue(forKey: $0) }
-            reconfigureRows(ids, in: tableView)
+            // 占位→真尺寸的重排带动画（视觉缓冲），配合图片淡入消除硬跳。
+            reconfigureRows(ids, in: tableView, animated: true)
         }
 
         /// 动态字体变化：度量与缓存全失效，整表重排。

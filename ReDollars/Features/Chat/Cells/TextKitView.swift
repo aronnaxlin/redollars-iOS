@@ -56,6 +56,7 @@ final class TextKitView: UIView {
     // MARK: - 链接命中
 
     /// 点击处的链接（严格命中字形矩形，避免行尾空白误触）。
+    /// 读自定义 `.chatLink`（不用系统 .link —— 会被 TextKit 强制默认蓝，见 AttributedBuilder）。
     func url(at point: CGPoint) -> URL? {
         guard storage.length > 0 else { return nil }
         let index = layoutManager.characterIndex(
@@ -65,7 +66,7 @@ final class TextKitView: UIView {
         let glyphRect = layoutManager.boundingRect(
             forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
         guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
-        return storage.attribute(.link, at: index, effectiveRange: nil) as? URL
+        return storage.attribute(.chatLink, at: index, effectiveRange: nil) as? URL
     }
 
     // MARK: - 表情异步加载

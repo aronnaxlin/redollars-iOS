@@ -1,3 +1,4 @@
+import Combine
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -76,13 +77,9 @@ struct ChatScreen: View {
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom }
                         action: { listBottomY = $0 }
 
-                // 悬浮输入栏（+ 打字指示器）。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
+                // 悬浮输入栏。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
+                // 打字指示器不再占输入栏上方 —— 挪进了标题胶囊（见 titleCapsule）。
                 VStack(spacing: 0) {
-                    if !store.typingUsers.isEmpty {
-                        TypingIndicator(users: store.typingUsers)
-                            .padding(.bottom, 4)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
                     ChatComposer(
                         text: $draft,
                         isSending: isSending,
@@ -95,7 +92,6 @@ struct ChatScreen: View {
                         onSend: { text in submit(text) }
                     )
                 }
-                .animation(.snappy(duration: 0.25), value: store.typingUsers.isEmpty)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTopY = $0 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -244,9 +240,12 @@ struct ChatScreen: View {
                     .fill(statusColor)
                     .frame(width: 7, height: 7)
 
-                Text("Dollars")
+                // 有人打字时标题让位给「XX 正在输入…」（用户建议：别占输入栏上方，胶囊本来就是状态位）。
+                Text(typingTitle)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
 
                 if isTitleExpanded {
                     Text(expandedDetail)
@@ -267,6 +266,19 @@ struct ChatScreen: View {
             .floatingSurface(in: .capsule, interactive: true)
         }
         .buttonStyle(.plain)
+        .animation(.snappy(duration: 0.25), value: typingTitle)
+    }
+
+    /// 标题文案：默认「Dollars」，有人打字时换成「XX 正在输入…」（1/2/多人三档，
+    /// 逻辑对照原 TypingIndicator）。
+    private var typingTitle: String {
+        let names = Array(store.typingUsers.values)
+        switch names.count {
+        case 0: return "Dollars"
+        case 1: return "\(names[0]) 正在输入…"
+        case 2: return "\(names[0]) 和 \(names[1]) 正在输入…"
+        default: return "\(names.count) 人正在输入…"
+        }
     }
 
     /// 指示灯。颜色承载语义（与「装饰性配色不写死」不冲突），
@@ -545,6 +557,8 @@ private struct ChatComposer: View {
     @State private var showFileImporter = false
     @State private var uploadStatus: String?
     @State private var recorder = VoiceRecorder()
+    /// 表情面板开关。与键盘互斥：开面板收键盘、键盘弹出收面板（对照 Android Composer）。
+    @State private var showSmilies = false
 
     /// 有没有可发送的内容。**trim 后判空** —— 纯空格不算，不切发送键。
     private var canSend: Bool {
@@ -569,10 +583,27 @@ private struct ChatComposer: View {
             case .recording, .paused: recordingBar
             case .draft: draftBar
             }
+            // 表情面板（键盘替代区，对照 Android Composer 的 SmileyPicker）。
+            if showSmilies, recorder.phase == .idle {
+                SmileyPicker(mode: .composer) { code in
+                    // 插入表情代码（追加到草稿末尾；选中即收面板，对照 SmileyPanel.tsx）。
+                    text += code
+                    showSmilies = false
+                }
+                .frame(height: 300)
+                .padding(.top, 10)
+                .floatingSurface(in: .rect(cornerRadius: 24, style: .continuous))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
         // 回复/编辑条进出用动画。
         .animation(.snappy(duration: 0.22), value: replyTarget?.id.value)
         .animation(.snappy(duration: 0.22), value: isEditing)
+        .animation(.snappy(duration: 0.25), value: showSmilies)
+        // 键盘弹出 → 收表情面板（面板与键盘互斥，对照 Android `LaunchedEffect(imeVisible)`）。
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            showSmilies = false
+        }
         // 输入内容变化 → 通知打字状态（空内容不发）。
         .onChange(of: text) { _, newValue in
             if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -602,7 +633,8 @@ private struct ChatComposer: View {
         }
     }
 
-    /// 回复 / 编辑上下文条：克制样式（细竖线 + 一行说明 + 关闭），不套卡片。
+    /// 回复 / 编辑上下文条：细竖线 + 一行说明 + 关闭，**套浮动玻璃底**——
+    /// 条悬浮在消息列表上方，透明底会跟身后消息糊在一起（用户实测不好看）。
     @ViewBuilder
     private var contextStrip: some View {
         HStack(spacing: 10) {
@@ -635,8 +667,10 @@ private struct ChatComposer: View {
             }
             .buttonStyle(.plain)
         }
-        .frame(height: 34)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .floatingSurface(in: .rect(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 2)
         .transition(.opacity)
     }
 
@@ -655,6 +689,18 @@ private struct ChatComposer: View {
                         showFileImporter = true
                     } label: {
                         Label("从文件上传", systemImage: "folder")
+                    }
+                    // 语音从输入框右钮挪进来 —— 那个位置让给了表情面板。
+                    Button {
+                        showSmilies = false
+                        Task {
+                            if !(await recorder.start()) {
+                                withAnimation { uploadStatus = "麦克风权限被拒" }
+                                clearStatusSoon()
+                            }
+                        }
+                    } label: {
+                        Label("语音消息", systemImage: "mic")
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -902,7 +948,7 @@ private struct ChatComposer: View {
         }
     }
 
-    /// 右侧动作按钮：空文本时**麦克风（按下开始录语音）**，有内容时发送。
+    /// 右侧动作按钮：空文本时**表情面板开关**（语音已挪进「+」菜单），有内容时发送。
     ///
     /// ⚠️ **永远是同一个 Button，只换里面的 Image。**
     /// 绝对不要写成 `if canSend { Button } else { Image }` —— 那会让 HStack 第二个
@@ -917,21 +963,21 @@ private struct ChatComposer: View {
                 text = ""
                 onSend(outgoing)
             } else {
-                // 空文本 → 麦克风即语音入口（与微信/Telegram 一致，不再塞在「+」里）。
-                Task {
-                    if !(await recorder.start()) {
-                        withAnimation { uploadStatus = "麦克风权限被拒" }
-                        clearStatusSoon()
-                    }
+                // 空文本 → 表情面板开关。开面板先收键盘（二者互斥，对照 Android）。
+                showSmilies.toggle()
+                if showSmilies {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 }
             }
         } label: {
-            Image(systemName: canSend ? "arrow.up.circle.fill" : "mic.fill")
+            Image(systemName: canSend ? "arrow.up.circle.fill" : "face.smiling")
                 .font(.system(size: canSend ? 28 : 20))
                 // 两种状态样式不同，但**不能**用 if 分支切修饰符（同样会造分支节点）。
-                // 统一走 palette：波形是单色符号，第二个样式对它无副作用。
                 .foregroundStyle(
-                    canSend ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary),
+                    canSend
+                        ? AnyShapeStyle(.white)
+                        : (showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)),
                     AnyShapeStyle(.tint)
                 )
                 .contentTransition(.symbolEffect(.replace))
@@ -971,29 +1017,6 @@ enum TimeSeparatorFormat {
             ? date.formatted(.dateTime.month().day())
             : date.formatted(.dateTime.year().month().day())
         return "\(day) \(time)"
-    }
-}
-
-/// 打字指示器：显示「X 正在输入…」
-private struct TypingIndicator: View {
-    let users: [String: String]  // uid → nickname
-
-    private var label: String {
-        let names = Array(users.values)
-        switch names.count {
-        case 1: return "\(names[0]) 正在输入…"
-        case 2: return "\(names[0]) 和 \(names[1]) 正在输入…"
-        default: return "\(names.count) 人正在输入…"
-        }
-    }
-
-    var body: some View {
-        Text(label)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: .capsule)
     }
 }
 
