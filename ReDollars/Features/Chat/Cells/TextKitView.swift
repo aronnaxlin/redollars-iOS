@@ -16,6 +16,9 @@ final class TextKitView: UIView {
     private let container = NSTextContainer()
 
     private var loadTasks: [Task<Void, Never>] = []
+    /// 行内表情的**叠加视图**：NSTextAttachment 只占位（不画图），真正的动图由这些
+    /// UIImageView 在字形处播放（TextKit1 手绘不支持 view-provider，叠加视图是最稳的动图方案）。
+    private var attachmentViews: [UIImageView] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -39,12 +42,14 @@ final class TextKitView: UIView {
         container.size = CGSize(width: text.containerWidth, height: .greatestFiniteMagnitude)
         storage.setAttributedString(text.attributed)
         setNeedsDisplay()
-        kickOffAttachmentLoads()
+        placeAttachmentViews()
     }
 
     func cancelLoads() {
         loadTasks.forEach { $0.cancel() }
         loadTasks.removeAll()
+        attachmentViews.forEach { $0.removeFromSuperview() }
+        attachmentViews.removeAll()
     }
 
     override func draw(_ rect: CGRect) {
@@ -69,30 +74,45 @@ final class TextKitView: UIView {
         return storage.attribute(.chatLink, at: index, effectiveRange: nil) as? URL
     }
 
-    // MARK: - 表情异步加载
+    // MARK: - 表情：叠加视图（动图真播放）
 
-    private func kickOffAttachmentLoads() {
-        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) {
-            value, range, _ in
-            guard let attachment = value as? SmileyAttachment, attachment.image == nil else { return }
-            let task = Task { [weak self] in
+    /// 在每个表情 attachment 的字形处放一个 UIImageView，异步加载后播放动图。
+    private func placeAttachmentViews() {
+        layoutManager.ensureLayout(for: container)
+        let full = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.attachment, in: full) { [weak self] value, range, _ in
+            guard let self, let attachment = value as? SmileyAttachment else { return }
+            let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            // attachment 的字形矩形（含它自己的 bounds 尺寸）。
+            var rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: container)
+            // 行片段矩形可能比 attachment 高：用 attachment 自身 bounds 高度、底对齐字形框。
+            let h = attachment.displaySize.height
+            rect = CGRect(x: rect.minX, y: rect.maxY - h - 1, width: attachment.displaySize.width, height: h)
+
+            let iv = UIImageView(frame: rect)
+            iv.contentMode = .scaleAspectFit
+            iv.clipsToBounds = true
+            addSubview(iv)
+            attachmentViews.append(iv)
+
+            let task = Task { [weak self, weak iv] in
                 let image: UIImage?
                 switch attachment.source {
                 case .smiley(let path):
                     guard let url = AppConfig.mediaURL(path) else { return }
                     image = await ImageLoader.shared.image(for: url)
                     if let image {
-                        // 学到真实宽高比 → 记缓存（发通知，宽高比不同的行会定点重排）。
+                        // 学到真实宽高比 → 记缓存（宽高比不同的行会定点重排到正确宽度）。
                         ImageNaturalSizeCache.record(image.size, for: path)
                     }
                 case .bmo(let code):
                     image = await BmoRenderer.shared.render(code)
                 }
-                guard !Task.isCancelled, let image else { return }
-                // 动图取首帧静态显示（动画播放留后续；attachment 不支持逐帧动画）。
-                attachment.image = image.images?.first ?? image
-                self?.layoutManager.invalidateDisplay(forCharacterRange: range)
-                self?.setNeedsDisplay()
+                guard !Task.isCancelled, let iv, let image else { return }
+                iv.image = image
+                // 多帧 → 播放动图（GIF/动图 WebP，ImageLoader 已解成 animatedImage）。
+                if image.images != nil { iv.startAnimating() }
+                _ = self
             }
             loadTasks.append(task)
         }

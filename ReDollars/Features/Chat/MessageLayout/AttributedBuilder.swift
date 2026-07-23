@@ -162,6 +162,10 @@ enum AttributedBuilder {
             aspect = 1   // BMO 恒 63×63 方图
         }
         let att = SmileyAttachment(source: source, displaySize: CGSize(width: height * aspect, height: height))
+        // ⚠️ 必须塞一张**透明占位图**：空 image 的 NSTextAttachment 会被 TextKit 画成
+        // 「缺失附件」占位符（一个 📄 灰框），露在动图叠加视图的透明边缘后面（真机实测）。
+        // 透明图只占 bounds、什么都不画；真正的动图由 TextKitView 的叠加 UIImageView 播放。
+        att.image = SmileyAttachment.clearPlaceholder
         // 底部与文字基线下缘对齐（descender），行高由 TextKit 自动撑到容纳 attachment。
         att.bounds = CGRect(x: 0, y: style.font.descender, width: att.displaySize.width, height: att.displaySize.height)
         let piece = NSMutableAttributedString()
@@ -217,6 +221,12 @@ final class SmileyAttachment: NSTextAttachment {
     let source: Source
     let displaySize: CGSize
 
+    /// 1×1 透明占位图：让空 attachment 不画「缺失附件」的 📄 占位符（真实动图走叠加视图）。
+    static let clearPlaceholder: UIImage = {
+        UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+            .withRenderingMode(.alwaysOriginal)
+    }()
+
     init(source: Source, displaySize: CGSize) {
         self.source = source
         self.displaySize = displaySize
@@ -244,7 +254,13 @@ enum TextMeasure {
         storage.addLayoutManager(layoutManager)
         layoutManager.ensureLayout(for: container)
         let used = layoutManager.usedRect(for: container)
-        return CGSize(width: ceil(used.width), height: ceil(used.height))
+        // ⚠️ 高度取 `usedRect` 与**字形实包围盒** `boundingRect` 的较大者：
+        // `usedRect` 是行片段的并集，某些字体最后一行的**下伸部（descender）会溢出行片段**，
+        // 只按 usedRect 高会把最后一行裁掉一点点（真机实测）。boundingRect 含真实字形范围。
+        let glyphRange = layoutManager.glyphRange(for: container)
+        let bounds = layoutManager.boundingRect(forGlyphRange: glyphRange, in: container)
+        let height = max(used.maxY, bounds.maxY)
+        return CGSize(width: ceil(max(used.width, bounds.maxX)), height: ceil(height))
     }
 
     /// 单行/不限宽测量（代码块横向滚动内容）。

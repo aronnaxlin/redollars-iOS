@@ -37,6 +37,7 @@ actor MessageRepository {
         guard let store else { return [] }
         let cached = await store.recent()
         for message in cached { byID[message.id.value] = message }
+        trimToContiguousWindow()
         logger.info("缓存加载 \(cached.count) 条")
         return sorted
     }
@@ -45,8 +46,35 @@ actor MessageRepository {
     func refreshFromNetwork(limit: Int = 40) async throws -> [MessageDTO] {
         let recent = try await rest.recentMessages(limit: limit)
         await absorb(recent)
+        trimToContiguousWindow()
         logger.info("网络刷新 \(recent.count) 条")
         return sorted
+    }
+
+    /// 把内存滚动窗口收敛成「从最新往回连续」的一段，**丢弃远古孤岛**。
+    ///
+    /// ⚠️ 背景：搜索/通知/回复引用「跳到某条」会经 `absorb` 把远古上下文也存进缓存，
+    /// 冷启动 `loadCached` 一并加载 → 它们按 id 排到最前 → 翻完今天的消息「再翻就直接
+    /// 撞上 5 月」（真机实测）。这些孤岛不属于主滚动窗口，翻页历史应由 `loadOlder`
+    /// 的 `before_id` **连续**补齐。
+    ///
+    /// 判据用**相邻消息时间跨度**：超过阈值（默认 2 天）即视为孤岛边界，只保留边界以新的一段。
+    /// 正常几小时/隔夜的安静期不受影响；78 天那种跳变会被一刀切掉。误切（真有 2 天以上安静期）
+    /// 也无害 —— 往上翻时 `loadOlder` 会把跨隙那页重新连续拉回来。
+    private func trimToContiguousWindow(maxGap: TimeInterval = 2 * 24 * 3600) {
+        let all = sorted   // 升序（旧→新）
+        guard all.count > 1 else { return }
+        var cutIndex = 0   // 保留 all[cutIndex...]
+        for i in stride(from: all.count - 1, to: 0, by: -1) {
+            if all[i].sentAt.timeIntervalSince(all[i - 1].sentAt) > maxGap {
+                cutIndex = i
+                break
+            }
+        }
+        guard cutIndex > 0 else { return }
+        let keep = Set(all[cutIndex...].map(\.id.value))
+        byID = byID.filter { keep.contains($0.key) }
+        logger.info("收敛滚动窗口：丢弃 \(all.count - keep.count) 条远古孤岛")
     }
 
     // MARK: - 分页
