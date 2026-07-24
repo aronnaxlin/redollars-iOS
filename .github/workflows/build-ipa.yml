@@ -2,8 +2,11 @@ name: Build IPA
 
 on:
   workflow_dispatch:
-  release:
-    types: [created]
+  push:
+    branches:
+      - main
+    paths:
+      - 'project.yml'
 
 jobs:
   build:
@@ -44,8 +47,3 @@ jobs:
           name: ReDollars-IPA
           path: ReDollars.ipa
           
-      - name: Upload Release Asset
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ReDollars.ipa
