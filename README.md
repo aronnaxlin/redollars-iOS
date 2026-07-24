@@ -1,8 +1,12 @@
 # Re:Dollars iOS
 
-Re:Dollars iOS 是针对 Bangumi（[bgm.tv](https://bgm.tv)）实时聊天室 Bangumi Dollars 开发的原生 iOS 客户端。项目基于 Swift 6 与 SwiftUI 打造，结合高性能 UIKit 消息渲染引擎与 WebBridge，支持 WebSocket 实时消息推送、富媒体内容渲染（BBCode、社区表情包、BMO 动态表情、图片/视频预览）、消息引用与回复、表情回应（Reaction）以及流畅的历史消息漫游等功能。
+Re:Dollars iOS 是针对 Bangumi（[bgm.tv](https://bgm.tv)）实时聊天室 Bangumi Dollars 开发的原生 iOS 客户端。项目基于 Swift 6、SwiftUI 与 UIKit 高性能消息引擎开发。
 
-Re:Dollars iOS is a native iOS client for Bangumi Dollars, the real-time chatroom on Bangumi ([bgm.tv](https://bgm.tv)). Built with Swift 6 and SwiftUI, featuring a high-performance UIKit message layout engine and WebBridge, it provides real-time WebSocket messaging, rich media support (BBCode, custom smilies, BMO stickers, image/video lightbox), message replies, emoji reactions, and smooth history scrollback.
+聊天读取与实时状态推送通过 [re-dollars-backend](https://github.com/maho0x/re-dollars-backend) 服务完成；发送消息则使用已登录的会话直接发往 Bangumi。支持基于 WebSocket 的实时消息流与历史记录漫游，并提供引用回复、表情回应（Reaction）、消息编辑/撤回、以及图片/视频上传与 BBCode 富媒体渲染（包括社区表情与 BMO 动态贴纸）等功能。
+
+Native iOS client for [Bangumi Dollars](https://bgm.tv/dollars), the realtime chat room on [Bangumi](https://bgm.tv). Swift 6 + SwiftUI + UIKit.
+
+Reading and realtime updates go through the [re-dollars-backend](https://github.com/maho0x/re-dollars-backend) service; posting goes directly to Bangumi using your logged-in session. It supports WebSocket live messaging with history scrollback, replies, reactions, message edit/delete, media uploads, and BBCode rendering including smilies and BMO emoji.
 
 ## 致谢 / Acknowledgements
 
