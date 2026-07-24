@@ -1,0 +1,51 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  release:
+    types: [created]
+
+jobs:
+  build:
+    name: Build and Release IPA
+    runs-on: macos-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Install XcodeGen
+        run: brew install xcodegen
+        
+      - name: Generate Xcode Project
+        run: xcodegen generate
+        
+      - name: Build Unsigned Archive
+        run: |
+          xcodebuild archive \
+            -project ReDollars.xcodeproj \
+            -scheme ReDollars \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath $PWD/build/ReDollars.xcarchive \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=""
+            
+      - name: Create IPA (Unsigned)
+        run: |
+          mkdir -p Payload
+          mv build/ReDollars.xcarchive/Products/Applications/ReDollars.app Payload/
+          zip -r9 ReDollars.ipa Payload
+          
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReDollars-IPA
+          path: ReDollars.ipa
+          
+      - name: Upload Release Asset
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ReDollars.ipa
