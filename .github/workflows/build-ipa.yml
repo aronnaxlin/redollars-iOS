@@ -12,10 +12,19 @@ jobs:
   build:
     name: Build and Release IPA
     runs-on: macos-latest
+    permissions:
+      contents: write
     
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        
+      - name: Extract Version
+        id: extract_version
+        run: |
+          VERSION=$(grep 'MARKETING_VERSION' project.yml | awk -F'"' '{print $2}')
+          if [ -z "$VERSION" ]; then VERSION="latest"; fi
+          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
         
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -47,3 +56,10 @@ jobs:
           name: ReDollars-IPA
           path: ReDollars.ipa
           
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "v${{ env.APP_VERSION }}"
+          name: "Release v${{ env.APP_VERSION }}"
+          files: ReDollars.ipa
+          make_latest: true
