@@ -17,6 +17,21 @@ private let swipeReplyIcon: UIImage? = {
     return image.withRenderingMode(.alwaysOriginal)
 }()
 
+/// 一次「跳到某条消息」的请求（回复引用 / 搜索 / 通知 / 提及 / 最早未读共用）。
+///
+/// 用「token + 载荷」而不是回调：SwiftUI 侧只声明**要跳到哪**，
+/// 真正的落位由列表在 UIKit 侧一次性算准（见 `Coordinator.performJump`）。
+struct MessageScrollRequest: Equatable {
+    /// 每次请求 +1；`0` = 从未请求过。
+    var token = 0
+    /// 目标 `MessageGrouping.Item.id`。
+    var id: String?
+    /// true = 目标置于视觉顶（最早未读，往下就是新消息）；false = 居中。
+    var atTop = false
+    /// 落位后是否高亮闪一下（引导视线）。
+    var highlight = true
+}
+
 /// 倒置消息列表（**UIKit 精确布局版**，CLAUDE.md 第 2/3 个获批 UIKit 例外）。
 ///
 /// ## 为什么整行内容也 UIKit 化（第 3 个例外，用户拍板）
@@ -51,9 +66,8 @@ struct InvertedMessageList: UIViewRepresentable {
     /// 滚到最旧端附近时向前翻页。
     let onReachedOldest: () -> Void
     let scrollToLatestToken: Int
-    let scrollToMessageToken: Int
-    let scrollToMessageID: String?
-    let scrollToMessageAtTop: Bool
+    /// 跳到某条消息（引用/搜索/通知/提及/最早未读）。token 变化即执行一次。
+    let scrollRequest: MessageScrollRequest
     let onMessageLongPress: (MessageGrouping.Item, CGRect) -> Void
     let onSwipeReply: (MessageGrouping.Item) -> Void
     /// 视觉底部内边距（悬浮输入栏 + 键盘），作用在旋转后的 `contentInset.top`。
@@ -135,7 +149,8 @@ struct InvertedMessageList: UIViewRepresentable {
 
         if itemsVersion != coordinator.lastItemsVersion {
             coordinator.lastItemsVersion = itemsVersion
-            if coordinator.isScrolling {
+            // 跳转动画期间同样推迟套用 —— apply 会 restoreViewport，半路改 contentOffset 就是落点漂移。
+            if coordinator.isBusy {
                 coordinator.pendingItems = items
             } else {
                 coordinator.pendingItems = nil
@@ -147,13 +162,9 @@ struct InvertedMessageList: UIViewRepresentable {
             coordinator.lastScrollToLatestToken = scrollToLatestToken
             tableView.setContentOffset(CGPoint(x: 0, y: coordinator.restingOffsetY(tableView)), animated: true)
         }
-        if scrollToMessageToken != coordinator.lastScrollToMessageToken {
-            coordinator.lastScrollToMessageToken = scrollToMessageToken
-            if let id = scrollToMessageID, let ip = coordinator.dataSource?.indexPath(for: id) {
-                // 整表倒置：UIKit `.top` 落在视觉底、`.bottom` 落在视觉顶。
-                let position: UITableView.ScrollPosition = scrollToMessageAtTop ? .bottom : .middle
-                tableView.scrollToRow(at: ip, at: position, animated: true)
-            }
+        if scrollRequest.token != coordinator.lastScrollRequestToken {
+            coordinator.lastScrollRequestToken = scrollRequest.token
+            coordinator.requestJump(scrollRequest, in: tableView)
         }
     }
 
@@ -172,7 +183,7 @@ struct InvertedMessageList: UIViewRepresentable {
         var pendingItems: [MessageGrouping.Item]?
         var lastAppliedIDs: [String] = []
         var lastScrollToLatestToken = 0
-        var lastScrollToMessageToken = 0
+        var lastScrollRequestToken = 0
         var lastItemsVersion = 0
         var externalCallbacks = MessageCallbacks()
         var currentUID: Int64?
@@ -183,6 +194,24 @@ struct InvertedMessageList: UIViewRepresentable {
 
         /// 程序性设置 contentOffset 期间屏蔽 `scrollViewDidScroll` 回写。
         private var isApplying = false
+
+        // MARK: 跳转态
+
+        /// 目标行还没进数据源时挂起（上下文刚拉回来、数据套用被推迟），`apply` 后重试。
+        private var pendingJump: MessageScrollRequest?
+        /// 正在执行中的跳转（动画结束 / 超时兜底时据此收尾）。
+        private var activeJump: MessageScrollRequest?
+        /// 跳转动画进行中：**期间任何人不得改 contentOffset**。
+        /// 媒体学到尺寸的重排、WS 新消息的套用都会 `restoreViewport`，
+        /// 半路插一脚就把动画拽走 —— 「点引用/搜索跳不准」的主因。
+        private(set) var isJumping = false
+        private var jumpTimeout: Task<Void, Never>?
+        /// 当前高亮的行 id（落位后短暂高亮引导视线；行被重配时据此续上）。
+        private var highlightID: String?
+        private var highlightTask: Task<Void, Never>?
+
+        /// 忙 = 用户在拖 或 跳转动画中。两者都不能被数据变更打断。
+        var isBusy: Bool { isScrolling || isJumping }
 
         // MARK: 布局缓存（刚体的物质基础）
 
@@ -276,6 +305,8 @@ struct InvertedMessageList: UIViewRepresentable {
                 self.reconfigureRows([key], in: tableView)
             }
             cell.configure(layout: layout, callbacks: callbacks)
+            // 高亮是**列表状态**不是一次性动画：行在高亮期间被重配/复用回来，这里续上。
+            cell.setJumpHighlight(id == highlightID, animated: false)
         }
 
         // MARK: 行高（精确、固定 → 刚体）
@@ -321,6 +352,8 @@ struct InvertedMessageList: UIViewRepresentable {
         }
 
         private func restoreViewport(_ tableView: UITableView, _ v: ViewportAnchor) {
+            // 跳转动画期间偏移归跳转独占（收尾时会统一重排 + 校正落点）。
+            guard !isJumping else { return }
             if v.atBottom {
                 tableView.setContentOffset(CGPoint(x: 0, y: v.resting), animated: false)
             } else if let anchorID = v.anchorID, let ip = dataSource?.indexPath(for: anchorID) {
@@ -369,6 +402,9 @@ struct InvertedMessageList: UIViewRepresentable {
                 restoreViewport(tableView, viewport)
             }
             CATransaction.commit()
+
+            // 目标行刚随这批数据进来（搜索/引用先拉上下文再跳）→ 补跳。
+            startPendingJumpIfPossible(tableView)
         }
 
         /// 乐观状态（发送中/失败）变化：失效相关行并重配。
@@ -426,7 +462,7 @@ struct InvertedMessageList: UIViewRepresentable {
 
         private func noteMediaSizeLearned(_ key: String) {
             dirtyMediaKeys.insert(key)
-            guard !isScrolling else { return }   // 滚动中不动布局，停手统一做
+            guard !isBusy else { return }   // 滚动/跳转中不动布局，停手统一做
             flushDirtyMediaKeys()
         }
 
@@ -456,6 +492,164 @@ struct InvertedMessageList: UIViewRepresentable {
                 tableView.layoutIfNeeded()
                 restoreViewport(tableView, viewport)
             }
+        }
+
+        // MARK: 跳到某条消息（引用 / 搜索 / 通知 / 提及 / 最早未读）
+        //
+        // 为什么不用 `scrollToRow(at:at:animated:)`（旧实现，实测跳不准）：
+        // 1. 它按**当前**行高算落点，而沿途异步图片一学到真实尺寸就重排行高
+        //    （`flushDirtyMediaKeys` → `restoreViewport`），动画半路被拽走；
+        // 2. `.middle` 按整个 bounds 居中，不认悬浮输入栏与导航栏 —— 目标常压在栏下；
+        // 3. 目标行还没进数据源（先拉上下文 / 套用被推迟）时**静默无效**，点了没反应。
+        // 现在：自己算准偏移 → 抑制期内独占 contentOffset → 收尾再校正一次 → 高亮。
+
+        func requestJump(_ request: MessageScrollRequest, in tableView: UITableView) {
+            guard request.id != nil else { return }
+            pendingJump = request
+            // 数据可能正挂在 pendingItems 里（滚动中推迟套用）→ 先落地再找行。
+            if let pending = pendingItems, !isScrolling, !isJumping {
+                pendingItems = nil
+                apply(items: pending, to: tableView, forceBottom: false)   // 内部会回调补跳
+                return
+            }
+            startPendingJumpIfPossible(tableView)
+        }
+
+        /// 目标行进了数据源就执行；否则保持挂起，等下一次 `apply`。
+        private func startPendingJumpIfPossible(_ tableView: UITableView) {
+            guard !isJumping,
+                  let request = pendingJump, let id = request.id,
+                  let indexPath = dataSource?.indexPath(for: id)
+            else { return }
+            pendingJump = nil
+            performJump(request, id: id, at: indexPath, in: tableView)
+        }
+
+        private func performJump(
+            _ request: MessageScrollRequest, id: String,
+            at indexPath: IndexPath, in tableView: UITableView
+        ) {
+            tableView.layoutIfNeeded()   // contentSize/行高落定后再量 rect
+            guard let target = desiredOffsetY(for: indexPath, atTop: request.atTop, in: tableView) else {
+                pendingJump = request    // 表还没有尺寸（首次布局前）→ 挂回去等下一轮
+                return
+            }
+
+            isJumping = true
+            activeJump = request
+            jumpTimeout?.cancel()
+
+            let current = tableView.contentOffset.y
+            let distance = abs(target - current)
+            guard distance > 1 else {          // 已经在位（例：点引用时被引消息就在眼前）
+                finishJump(in: tableView)
+                return
+            }
+
+            // 远距离先瞬移到「离目标一屏」，只把最后一屏留给动画。
+            // 全程动画既慢，又要滚过成百上千行（沿途图片加载 = 落点漂移的温床）。
+            let screen = max(tableView.bounds.height, 1)
+            if distance > screen * 2 {
+                let staging = target + (target > current ? -screen : screen)
+                tableView.setContentOffset(
+                    CGPoint(x: 0, y: clampOffsetY(staging, in: tableView)), animated: false)
+                tableView.layoutIfNeeded()
+            }
+            tableView.setContentOffset(CGPoint(x: 0, y: target), animated: true)
+
+            // 兜底：动画被打断 / 偏移未变时 `scrollViewDidEndScrollingAnimation` 不回调，
+            // 没有它抑制期就永远解不开（列表从此不再跟随新消息）。
+            jumpTimeout = Task { [weak self, weak tableView] in
+                try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled, let self, let tableView else { return }
+                self.finishJump(in: tableView)
+            }
+        }
+
+        /// 收尾：解抑制 → 把攒下的套用/重排一次性落地 → 按最终行高校正落点 → 高亮。
+        private func finishJump(in tableView: UITableView, correctOffset: Bool = true) {
+            guard isJumping, let request = activeJump, let id = request.id else { return }
+            isJumping = false
+            activeJump = nil
+            jumpTimeout?.cancel()
+            jumpTimeout = nil
+
+            // 用户接手拖动时不落地（会 restoreViewport，正拖着被顶一下很难受）——
+            // 留给 `endScrolling` 停手后统一做。
+            if !isScrolling {
+                if let pending = pendingItems {
+                    pendingItems = nil
+                    apply(items: pending, to: tableView, forceBottom: false)
+                }
+                flushDirtyMediaKeys()
+            }
+            // 上面的 apply 可能把**新一次**跳转（排队中的）启动了 —— 那这次就此打住，
+            // 否则会把偏移校正回旧目标。
+            guard !isJumping else { return }
+
+            // 重排可能改过行高 → 按最终 rect 再钉一次（无动画，肉眼无感）。
+            if correctOffset,
+               let indexPath = dataSource?.indexPath(for: id),
+               let y = desiredOffsetY(for: indexPath, atTop: request.atTop, in: tableView),
+               abs(tableView.contentOffset.y - y) > 1 {
+                tableView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            }
+            tableView.layoutIfNeeded()   // 目标 cell 就位后才拿得到它来点亮
+            if request.highlight { beginHighlight(id, in: tableView) }
+        }
+
+        /// 目标行落到**视觉可用区**（导航栏与悬浮输入栏之间）的居中/置顶位置时的 contentOffset。
+        ///
+        /// 整表旋转 π：行的**视觉顶** = `H - (rect.maxY - offsetY)`，反解即得下式。
+        /// `contentInset.top` 是悬浮输入栏 → 落在**视觉底**；`safeAreaInsets.top` 是视觉顶的导航栏。
+        private func desiredOffsetY(
+            for indexPath: IndexPath, atTop: Bool, in tableView: UITableView
+        ) -> CGFloat? {
+            let rect = tableView.rectForRow(at: indexPath)
+            let height = tableView.bounds.height
+            guard rect.height > 0, height > 0 else { return nil }
+
+            let visualTopInset = tableView.safeAreaInsets.top + 8
+            let visualBottomInset = tableView.adjustedContentInset.top
+            let usable = height - visualTopInset - visualBottomInset
+
+            // 比可用区还高的长消息：居中会把开头顶出屏幕 → 一律从头看起。
+            let visualTop = (atTop || rect.height >= usable)
+                ? visualTopInset
+                : visualTopInset + (usable - rect.height) / 2
+            return clampOffsetY(visualTop + rect.maxY - height, in: tableView)
+        }
+
+        private func clampOffsetY(_ y: CGFloat, in tableView: UITableView) -> CGFloat {
+            let minY = restingOffsetY(tableView)
+            let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height)
+            return min(max(y, minY), maxY)
+        }
+
+        // MARK: 落位高亮（引导视线）
+
+        private func beginHighlight(_ id: String, in tableView: UITableView) {
+            highlightTask?.cancel()
+            if let previous = highlightID, previous != id {
+                applyHighlight(false, to: previous, in: tableView, animated: false)
+            }
+            highlightID = id
+            applyHighlight(true, to: id, in: tableView, animated: true)
+            highlightTask = Task { [weak self, weak tableView] in
+                try? await Task.sleep(for: .milliseconds(1100))
+                guard !Task.isCancelled, let self, let tableView else { return }
+                self.highlightID = nil
+                self.applyHighlight(false, to: id, in: tableView, animated: true)
+            }
+        }
+
+        private func applyHighlight(
+            _ on: Bool, to id: String, in tableView: UITableView, animated: Bool
+        ) {
+            guard let indexPath = dataSource?.indexPath(for: id),
+                  let cell = tableView.cellForRow(at: indexPath) as? ChatMessageCell
+            else { return }   // 不在屏上：靠 configure 时的续上逻辑生效
+            cell.setJumpHighlight(on, animated: animated)
         }
 
         // MARK: 左滑回复（倒置表：物理左滑 = UIKit leading）
@@ -503,6 +697,10 @@ struct InvertedMessageList: UIViewRepresentable {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             isScrolling = true
+            // 用户上手 = 跳转作废：立刻收尾（不再校正落点，但仍点亮目标供其找回）。
+            if isJumping, let tableView = scrollView as? UITableView {
+                finishJump(in: tableView, correctOffset: false)
+            }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -514,7 +712,12 @@ struct InvertedMessageList: UIViewRepresentable {
         }
 
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-            endScrolling(scrollView as? UITableView)
+            guard let tableView = scrollView as? UITableView else { return }
+            if isJumping {
+                finishJump(in: tableView)   // 跳转收尾自带「落地攒下的变更」，不再走 endScrolling
+            } else {
+                endScrolling(tableView)
+            }
         }
 
         private func endScrolling(_ tableView: UITableView?) {

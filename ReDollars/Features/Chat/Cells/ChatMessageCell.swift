@@ -14,6 +14,8 @@ struct MessageCallbacks {
     var onOpenURL: (URL) -> Void = { _ in }
     /// 剧透/遮罩揭开（revealKey = item.id）。
     var onToggleSpoiler: (String) -> Void = { _ in }
+    /// 打开用户资料卡（点 @提及 或 点他人头像）。
+    var onOpenProfile: (Int64) -> Void = { _ in }
 }
 
 /// UIKit 消息 cell：内容视图按 `MessageLayout` **frame 摆放**（无 Auto Layout、无自测高）。
@@ -50,6 +52,11 @@ final class ChatMessageCell: UITableViewCell {
         content.apply(layout: layout, callbacks: callbacks)
     }
 
+    /// 跳转落位后的高亮（引用/搜索/通知/提及）。由列表按行 id 驱动，见 `InvertedMessageList`。
+    func setJumpHighlight(_ on: Bool, animated: Bool) {
+        content.setHighlight(on, animated: animated)
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         content.tearDown()
@@ -67,6 +74,10 @@ final class ChatMessageContentView: UIView {
     private var callbacks = MessageCallbacks()
     /// 非 nil = 本消息含 [mask]，点击空白处切换揭开。
     private var spoilerRevealKey: String?
+    /// 高亮覆盖层的目标区域与形状（气泡形 or 纯媒体的圆角矩形），随布局算好。
+    private var highlightFrame: CGRect = .zero
+    private var highlightBubble: (isOutgoing: Bool, hasTail: Bool)?
+    private var highlightView: MessageHighlightView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -87,6 +98,8 @@ final class ChatMessageContentView: UIView {
         elementViews.forEach { $0.removeFromSuperview() }
         elementViews.removeAll()
         elements.removeAll()
+        highlightView?.removeFromSuperview()   // 高亮由列表在 configure 后按行 id 续上
+        highlightView = nil
     }
 
     func apply(layout: MessageLayout, callbacks: MessageCallbacks) {
@@ -94,6 +107,7 @@ final class ChatMessageContentView: UIView {
         self.callbacks = callbacks
         self.elements = layout.elements
         self.spoilerRevealKey = layout.spoilerRevealKey
+        computeHighlightTarget(layout.elements)
 
         for element in layout.elements {
             let view = makeView(for: element.kind)
@@ -109,6 +123,68 @@ final class ChatMessageContentView: UIView {
         }
     }
 
+    // MARK: 落位高亮
+
+    /// 高亮罩哪块：优先气泡（用同一条 `MessageBubbleShape` 路径，严丝合缝）；
+    /// 纯媒体消息没有气泡 → 取内容元素并集外扩 6pt 的圆角矩形。
+    private func computeHighlightTarget(_ elements: [LayoutElement]) {
+        for element in elements {
+            if case .bubble(let isOutgoing, let hasTail, _, _) = element.kind {
+                highlightFrame = element.frame
+                highlightBubble = (isOutgoing, hasTail)
+                return
+            }
+        }
+        var union = CGRect.null
+        for element in elements {
+            switch element.kind {
+            case .image, .imageMask, .video, .audio, .fileCard, .code, .text:
+                union = union.union(element.frame)
+            default:
+                continue
+            }
+        }
+        highlightFrame = union.isNull ? .zero : union.insetBy(dx: -6, dy: -6)
+        highlightBubble = nil
+    }
+
+    /// 高亮开/关。开：轻微放大 + 淡入（"ping" 一下引导视线）；关：慢淡出。
+    func setHighlight(_ on: Bool, animated: Bool) {
+        if on {
+            guard highlightFrame.width > 1, highlightFrame.height > 1 else { return }
+            if highlightView == nil {
+                let view = MessageHighlightView(bubble: highlightBubble)
+                view.frame = highlightFrame
+                addSubview(view)
+                highlightView = view
+                view.alpha = 0
+            }
+            guard let view = highlightView else { return }
+            guard animated else {
+                view.transform = .identity
+                view.alpha = 1
+                return
+            }
+            view.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                view.alpha = 1
+                view.transform = .identity
+            }
+        } else {
+            guard let view = highlightView else { return }
+            highlightView = nil
+            guard animated else {
+                view.removeFromSuperview()
+                return
+            }
+            UIView.animate(withDuration: 0.45, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+                view.alpha = 0
+            } completion: { _ in
+                view.removeFromSuperview()
+            }
+        }
+    }
+
     private func makeView(for kind: LayoutElement.Kind) -> UIView {
         switch kind {
         case .bubble(let isOutgoing, let hasTail, let deleted, let dimmed):
@@ -121,7 +197,7 @@ final class ChatMessageContentView: UIView {
             view.apply(text)
             return view
 
-        case .avatar(let url):
+        case .avatar(let url, _):
             return RemoteImageView(url: url, cornerRadius: 15, circular: true)
 
         case .label(let attributed):
@@ -229,15 +305,23 @@ final class ChatMessageContentView: UIView {
             case .replyTapArea(let targetID):
                 if let targetID { callbacks.onJumpToMessage(targetID) }
                 return
+            case .avatar(_, let uid):
+                callbacks.onOpenProfile(uid)   // 点他人头像开资料卡
+                return
             default:
                 continue
             }
         }
 
-        // 第二轮：文本（链接命中 → 打开；否则含遮罩时点击整条揭开）
+        // 第二轮：文本（提及命中 → 开资料卡；链接命中 → 打开；否则含遮罩时点击整条揭开）
         for (i, element) in elements.enumerated().reversed() {
             guard case .text = element.kind, element.frame.contains(point),
                   let textView = elementViews[i] as? TextKitView else { continue }
+            let local = gesture.location(in: textView)
+            if let uid = textView.mentionUID(at: local) {
+                callbacks.onOpenProfile(uid)
+                return
+            }
             if let url = textView.url(at: gesture.location(in: textView)) {
                 callbacks.onOpenURL(url)
                 return
@@ -247,6 +331,53 @@ final class ChatMessageContentView: UIView {
         if let key = spoilerRevealKey {
             callbacks.onToggleSpoiler(key)
         }
+    }
+}
+
+// MARK: - 落位高亮覆盖层
+
+/// 跳转落位后盖在气泡上的一层水洗色。
+/// 己方气泡本身就是 tint 蓝，再刷 tint 等于看不见 → 己方用白、他方/媒体用 tint。
+private final class MessageHighlightView: UIView {
+
+    private let shape = CAShapeLayer()
+    private let bubble: (isOutgoing: Bool, hasTail: Bool)?
+
+    init(bubble: (isOutgoing: Bool, hasTail: Bool)?) {
+        self.bubble = bubble
+        super.init(frame: .zero)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        layer.addSublayer(shape)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("unavailable") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shape.frame = bounds
+        if let bubble {
+            shape.path = MessageBubbleShape(isOutgoing: bubble.isOutgoing, hasTail: bubble.hasTail)
+                .path(in: bounds).cgPath
+        } else {
+            shape.path = UIBezierPath(roundedRect: bounds, cornerRadius: 14).cgPath
+        }
+        let wash: UIColor = bubble?.isOutgoing == true ? .white : .tintColor
+        shape.fillColor = wash.withAlphaComponent(0.32).cgColor
+        CATransaction.commit()
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        setNeedsLayout()
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsLayout()
     }
 }
 

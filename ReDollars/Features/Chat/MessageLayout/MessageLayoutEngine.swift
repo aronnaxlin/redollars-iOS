@@ -28,7 +28,7 @@ struct LayoutElement {
         /// TextKit 文本块（正文/引用内文/墓碑）。
         case text(TextBlockLayout)
         /// 头像（组末）。
-        case avatar(URL?)
+        case avatar(url: URL?, uid: Int64)
         /// 昵称 / 已编辑 / 时间分隔 / 失败原因等纯标签。
         case label(NSAttributedString)
         /// 单图（含网格格子）。
@@ -248,7 +248,7 @@ enum MessageLayoutEngine {
                 elements.append(LayoutElement(
                     frame: CGRect(x: m.rowHPad, y: topPad + columnH - m.avatarSize,
                                   width: m.avatarSize, height: m.avatarSize),
-                    kind: .avatar(AppConfig.avatarURL(message.avatar))))
+                    kind: .avatar(url: AppConfig.avatarURL(message.avatar), uid: message.uid.value)))
             }
         }
 

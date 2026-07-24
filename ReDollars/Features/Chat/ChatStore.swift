@@ -51,6 +51,10 @@ final class ChatStore {
 
     func attach(engine: BangumiWebEngine) {
         self.engine = engine
+        // 从登录态 bgm 页面收割站内绝交名单 → 解析合入有效屏蔽集（对照 android）。
+        engine.onIgnoreListHarvested = { [weak self] list in
+            Task { @MainActor in self?.applySiteIgnoreList(list) }
+        }
     }
 
     private var consumeTask: Task<Void, Never>?
@@ -278,12 +282,16 @@ final class ChatStore {
     func applySignedInUID(_ uid: Int64?) async {
         guard currentUID != uid else { return }
         currentUID = uid
+        // 账号变了（切号 / 退出）→ 上一账号的站内绝交名单作废，先清掉再让新账号收割重填。
+        resetSiteBlocksIfOwnerChanged(to: uid)
         rebuildDisplayItems()
         if let uid {
             await socket.updateUID(String(uid))
             await refreshPresenceJoin(force: true)
             await loadReadState()
             await loadNotifications()
+            // 冷启动已登录时 WebView 不会自己加载 bgm 页 → 主动收割一次站内绝交名单。
+            engine?.refreshIgnoreList()
         } else {
             await socket.disablePresence()
         }
@@ -420,6 +428,30 @@ final class ChatStore {
         consumeTask = nil
         await socket.disconnect()
         connectionState = .idle
+    }
+
+    /// 回到前台时重新对账。
+    ///
+    /// 后台期间收不到 WS 帧，回来后有两类缺口，**必须分别补**：
+    /// 1. **新消息**（后台期间别人发的）—— `recoverGap`（`since_db_id` 游标）连续补回，避免窗口断裂；
+    /// 2. **就地更新**（贴贴/取消贴贴、编辑、撤回）—— 这些**不产生新消息**，`recoverGap` 一条都补不回来
+    ///    （用户实测症状：贴贴/编辑后不同步，得重进 App）。唯一办法是**重拉最近窗口**，让 `absorb`
+    ///    按同 id 覆盖，把最新的 reactions / 正文 / `is_deleted` 对账进来。
+    ///
+    /// 同时强制重连 WS（后台 socket 可能已被系统关闭且未抛错），恢复后续实时推送。
+    /// 首屏还没落定（`hasLoadedInitial == false`）就不插手，交给 `start()` 正常流程。
+    func handleForeground() async {
+        guard hasLoadedInitial else { return }
+        await socket.reconnect()
+        do {
+            _ = try await repository.recoverGap()          // 补新消息（连续）
+            messages = try await repository.refreshFromNetwork(limit: 40)   // 对账就地更新
+            updateUnreadCount()
+            rebuildDisplayItems()
+            connectionState = .live
+        } catch {
+            logger.error("前台对账失败：\(error.localizedDescription, privacy: .public)")
+        }
     }
 
     // MARK: - REST 首屏
@@ -593,7 +625,11 @@ final class ChatStore {
 
     private func rebuildDisplayItems() {
         refreshOwnProfileFromMessages()
-        var combined = messages
+        // 屏蔽过滤：RD 本地 ∪ (站内绝交 − 本地覆盖)，滤掉这些用户的消息（本人永不被滤）。
+        let blocked = effectiveBlocked
+        var combined = blocked.isEmpty
+            ? messages
+            : messages.filter { $0.uid.value == currentUID || !blocked.contains($0.uid.value) }
         // 乐观气泡追加在末尾（哨兵 id 保证排序靠后）
         if let uid = currentUID {
             let pending = outbox.values
@@ -616,7 +652,10 @@ final class ChatStore {
     func send(_ text: String, replyTo: Int64? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let content = replyTo.map { "[quote=\($0)][/quote]\(trimmed)" } ?? trimmed
+        // @username → [user=id]nickname[/user]（补全过的用户才转，见 transformMentions）。
+        // ⚠️ 必须在拼 quote 前缀、登记 pending 之前完成 —— 后端按最终正文哈希匹配 tempId。
+        let body = transformMentions(trimmed)
+        let content = replyTo.map { "[quote=\($0)][/quote]\(body)" } ?? body
         guard currentUID != nil else {
             logger.error("未登录，无法发送")
             return
@@ -779,6 +818,229 @@ final class ChatStore {
         } catch {
             logger.error("加载消息上下文失败: \(error.localizedDescription)")
             return false
+        }
+    }
+
+    // MARK: - 用户资料卡
+
+    /// 拉取用户资料（资料卡用，透传 RestClient）。查不到返回 nil。
+    func userProfile(uid: Int64) async -> UserProfile? {
+        (try? await rest.userProfile(uid: uid)) ?? nil
+    }
+
+    // MARK: - @ 提及自动补全（对照 android `ChatViewModel` / preact `MentionCompleter`）
+
+    /// 当前 `@query` 的候选。空 = 不显示补全条。
+    private(set) var mentionCandidates: [UserSearchResult] = []
+    private var mentionSearchTask: Task<Void, Never>?
+    /// username → 结果：补全条里出现过的都记着，发送时据此把 `@username` 转成 `[user=id]` 而无需再联网。
+    private var mentionCache: [String: UserSearchResult] = [:]
+
+    /// 输入框上报「光标处的 @query」。nil / 空 → 清空候选；否则 250ms 去抖后搜索。
+    func updateMentionQuery(_ query: String?) {
+        mentionSearchTask?.cancel()
+        guard let query, !query.isEmpty else {
+            mentionCandidates = []
+            return
+        }
+        mentionSearchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))   // MENTION_DEBOUNCE parity
+            guard !Task.isCancelled, let self else { return }
+            let users = await self.rest.searchUsers(query: query)
+            guard !Task.isCancelled else { return }
+            for u in users where !u.username.isEmpty { self.mentionCache[u.username] = u }
+            self.mentionCandidates = users
+        }
+    }
+
+    /// 补全条里点了某人：记入缓存（供发送时转换），并收起候选。
+    func notePickedMention(_ user: UserSearchResult) {
+        if !user.username.isEmpty { mentionCache[user.username] = user }
+        clearMentions()
+    }
+
+    func clearMentions() {
+        mentionSearchTask?.cancel()
+        mentionSearchTask = nil
+        mentionCandidates = []
+    }
+
+    /// `@username` → `[user=id]nickname[/user]`（仅转补全条里见过的用户；`[code]` 块内不动）。
+    /// 对照 preact `mentions.ts`，去掉它的联网兜底（我们只认已缓存的补全结果）。
+    private func transformMentions(_ text: String) -> String {
+        guard text.contains("@"), !mentionCache.isEmpty else { return text }
+        let ns = text as NSString
+
+        // 先把 [code]...[/code] 段挖出来占位，避免动到代码里的 @。
+        var blocks: [String] = []
+        let masked = NSMutableString(string: ns)
+        if let codeRegex = try? NSRegularExpression(
+            pattern: "\\[code\\][\\s\\S]*?\\[/code\\]", options: .caseInsensitive) {
+            // 从后往前替换，位移不影响前面的 range。
+            let matches = codeRegex.matches(in: masked as String,
+                                            range: NSRange(location: 0, length: masked.length))
+            for match in matches.reversed() {
+                blocks.append(masked.substring(with: match.range))
+                masked.replaceCharacters(in: match.range, with: "\u{0}CB\(blocks.count - 1)\u{0}")
+            }
+        }
+
+        // `(^|\s|[/xxx])@name` —— 前导必须是行首/空白/闭合标签，避免 email 之类误伤。
+        guard let mentionRegex = try? NSRegularExpression(
+            pattern: "(^|\\s|\\[/[^\\]]+\\])@([\\p{L}\\p{N}_']{1,30})", options: []) else { return text }
+        let source = masked as String
+        let src = source as NSString
+        let result = NSMutableString()
+        var cursor = 0
+        for match in mentionRegex.matches(in: source, range: NSRange(location: 0, length: src.length)) {
+            let name = src.substring(with: match.range(at: 2))
+            result.append(src.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            if let user = mentionCache[name] {
+                let lead = src.substring(with: match.range(at: 1))
+                result.append("\(lead)[user=\(user.uid)]\(user.nickname)[/user]")
+            } else {
+                result.append(src.substring(with: match.range))
+            }
+            cursor = match.range.location + match.range.length
+        }
+        result.append(src.substring(from: cursor))
+
+        // 还原 [code] 段。
+        var out = result as String
+        for (i, block) in blocks.enumerated() {
+            out = out.replacingOccurrences(of: "\u{0}CB\(i)\u{0}", with: block)
+        }
+        return out
+    }
+
+    // MARK: - 屏蔽（两份名单，对照 android：RD 本地 + Bangumi 站内绝交）
+
+    /// **RD 本地屏蔽**：资料卡里的开关。纯 App 侧、仅本机，不动 Bangumi 设置。
+    private(set) var blockedUIDs: Set<Int64> = ChatStore.loadUIDSet(Keys.rdBlocked) {
+        didSet { ChatStore.saveUIDSet(blockedUIDs, Keys.rdBlocked) }
+    }
+    /// **Bangumi 站内绝交名单**（从登录态页面 `data_ignore_users` 收割解析）。App 只读，不回写站点。
+    private(set) var siteBlockedUIDs: Set<Int64> = ChatStore.loadUIDSet(Keys.siteBlocked) {
+        didSet { ChatStore.saveUIDSet(siteBlockedUIDs, Keys.siteBlocked) }
+    }
+    /// 站内绝交中被「App 内临时解除」的 uid（本地覆盖，不影响站点；每次收割仍保留）。
+    private(set) var siteUnblockedUIDs: Set<Int64> = ChatStore.loadUIDSet(Keys.siteUnblocked) {
+        didSet { ChatStore.saveUIDSet(siteUnblockedUIDs, Keys.siteUnblocked) }
+    }
+    /// username→uid 缓存（站内名单存 username，消息带 uid）。持久化以免每次启动都联网解析。
+    private var nameCache: [String: Int64] = ChatStore.loadNameCache() {
+        didSet { ChatStore.saveNameCache(nameCache) }
+    }
+    /// 站内绝交名单归属的 uid。用来判断持久化的名单是不是**当前账号**的 ——
+    /// 切号/退出后旧名单必须作废，否则新账号（尤其没绝交任何人时收割不到 `data_ignore_users`）
+    /// 会一直沿用旧号的屏蔽列表（用户实测）。
+    private(set) var siteBlockOwnerUID: Int64? = ChatStore.loadOwnerUID() {
+        didSet {
+            if let v = siteBlockOwnerUID { UserDefaults.standard.set(NSNumber(value: v), forKey: Keys.siteOwner) }
+            else { UserDefaults.standard.removeObject(forKey: Keys.siteOwner) }
+        }
+    }
+
+    private enum Keys {
+        static let rdBlocked = "rd.blockedUIDs"
+        static let siteBlocked = "rd.siteBlockedUIDs"
+        static let siteUnblocked = "rd.siteUnblockedUIDs"
+        static let nameCache = "rd.blockNameCache"
+        static let siteOwner = "rd.siteBlockOwnerUID"
+    }
+
+    private static func loadOwnerUID() -> Int64? {
+        (UserDefaults.standard.object(forKey: Keys.siteOwner) as? NSNumber)?.int64Value
+    }
+
+    /// 账号变了就清空站内绝交名单（含临时解除覆盖），并把归属标记为新账号。
+    private func resetSiteBlocksIfOwnerChanged(to uid: Int64?) {
+        guard uid != siteBlockOwnerUID else { return }
+        siteBlockedUIDs = []
+        siteUnblockedUIDs = []
+        siteBlockOwnerUID = uid
+    }
+
+    /// 展示层实际据以过滤的集合：RD 本地 ∪ (站内绝交 − 本地覆盖)。
+    private var effectiveBlocked: Set<Int64> {
+        blockedUIDs.union(siteBlockedUIDs.subtracting(siteUnblockedUIDs))
+    }
+
+    private static func loadUIDSet(_ key: String) -> Set<Int64> {
+        let raw = UserDefaults.standard.array(forKey: key) as? [NSNumber] ?? []
+        return Set(raw.map { $0.int64Value })
+    }
+    private static func saveUIDSet(_ set: Set<Int64>, _ key: String) {
+        UserDefaults.standard.set(set.map { NSNumber(value: $0) }, forKey: key)
+    }
+    private static func loadNameCache() -> [String: Int64] {
+        (UserDefaults.standard.dictionary(forKey: Keys.nameCache) as? [String: NSNumber] ?? [:])
+            .mapValues(\.int64Value)
+    }
+    private static func saveNameCache(_ cache: [String: Int64]) {
+        UserDefaults.standard.set(cache.mapValues { NSNumber(value: $0) }, forKey: Keys.nameCache)
+    }
+
+    /// 资料卡按钮语义 = RD 本地屏蔽状态（站内绝交由屏蔽管理里的另一分区处理）。
+    func isBlocked(_ uid: Int64) -> Bool { blockedUIDs.contains(uid) }
+
+    /// 已加载消息里就近取某 uid 的昵称（资料卡加载前的占位名）。
+    func nickname(forUID uid: Int64) -> String? {
+        messages.last(where: { $0.uid.value == uid })?.nickname
+    }
+
+    /// RD 本地屏蔽 / 取消。屏蔽本人无意义，直接忽略。
+    func setBlocked(_ uid: Int64, _ blocked: Bool) {
+        guard uid != currentUID else { return }
+        if blocked { blockedUIDs.insert(uid) } else { blockedUIDs.remove(uid) }
+        rebuildDisplayItems()
+    }
+
+    /// 站内绝交的 App 内临时解除 / 恢复（只动本地覆盖，站点绝交名单不变）。
+    func setSiteUnblocked(_ uid: Int64, _ unblocked: Bool) {
+        if unblocked { siteUnblockedUIDs.insert(uid) } else { siteUnblockedUIDs.remove(uid) }
+        rebuildDisplayItems()
+    }
+
+    /// 应用收割到的 `data_ignore_users`（混合 uid 与 username）。username 经后端解析成 uid（带缓存）。
+    /// 对照 android `setSiteIgnoreList`。
+    func applySiteIgnoreList(_ raw: [String]) {
+        Task { [weak self] in
+            guard let self else { return }
+            var uids = Set<Int64>()
+            var unresolved: [String] = []
+            for entry in raw.map({ $0.trimmingCharacters(in: .whitespaces) }) where !entry.isEmpty {
+                if let uid = Int64(entry) { uids.insert(uid) }
+                else if let cached = self.nameCache[entry] { uids.insert(cached) }
+                else { unresolved.append(entry) }
+            }
+            if !unresolved.isEmpty {
+                let resolved = await self.rest.lookupUsersByName(unresolved)
+                if !resolved.isEmpty {
+                    uids.formUnion(resolved.values)
+                    self.nameCache.merge(resolved) { _, new in new }
+                }
+            }
+            self.siteBlockOwnerUID = self.currentUID   // 名单归属当前账号
+            guard uids != self.siteBlockedUIDs else { return }
+            self.siteBlockedUIDs = uids
+            // 覆盖只对仍在名单里的人有意义。
+            self.siteUnblockedUIDs.formIntersection(uids)
+            self.rebuildDisplayItems()
+            self.logger.info("站内绝交名单：\(uids.count) 人")
+        }
+    }
+
+    /// 屏蔽管理数据：分「RD 本地」与「Bangumi 站内」两组，各带展示名（就近取昵称）。
+    struct BlockEntry: Identifiable { let uid: Int64; let name: String; var id: Int64 { uid } }
+
+    func rdBlockedEntries() -> [BlockEntry] { entries(for: blockedUIDs) }
+    func siteBlockedEntries() -> [BlockEntry] { entries(for: siteBlockedUIDs) }
+    func isSiteUnblocked(_ uid: Int64) -> Bool { siteUnblockedUIDs.contains(uid) }
+
+    private func entries(for set: Set<Int64>) -> [BlockEntry] {
+        set.sorted().map { uid in
+            BlockEntry(uid: uid, name: messages.last(where: { $0.uid.value == uid })?.nickname ?? "uid \(uid)")
         }
     }
 }

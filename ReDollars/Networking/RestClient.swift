@@ -252,6 +252,75 @@ actor RestClient {
         try Self.ensureHTTPOK(response)
     }
 
+    // MARK: - 用户
+
+    /// 用户资料卡：`GET /users/:id` → `{status, data}`。
+    /// 后端会现算聊天活跃度 stats。查不到返回 nil（HTTP 200 + status:false 或 404 都算查不到）。
+    func userProfile(uid: Int64) async throws -> UserProfile? {
+        struct Envelope: Decodable {
+            let status: Bool
+            let data: UserProfile?
+        }
+        let (data, response) = try await request("users/\(uid)", query: [:])
+        // 404 = 用户不存在，按「查不到」处理而非抛错。
+        if let http = response as? HTTPURLResponse, http.statusCode == 404 { return nil }
+        try Self.ensureHTTPOK(response)
+        do {
+            let env = try decoder.decode(Envelope.self, from: data)
+            return env.status ? env.data : nil
+        } catch {
+            throw RestError.decoding(error)
+        }
+    }
+
+    /// @ 提及自动补全：`GET /users/search?q=&exact=true&limit=` → `{status, data:[...]}`。
+    /// 匹配昵称/username 子串（同网页版 completer）。失败/空返回空数组，不抛（补全不该打断输入）。
+    func searchUsers(query: String, limit: Int = 8) async -> [UserSearchResult] {
+        struct Envelope: Decodable {
+            let status: Bool
+            let data: [UserSearchResult]
+        }
+        do {
+            let (data, response) = try await request("users/search", query: [
+                "q": query, "exact": "true", "limit": String(limit),
+            ])
+            try Self.ensureHTTPOK(response)
+            let env = try decoder.decode(Envelope.self, from: data)
+            return env.status ? env.data : []
+        } catch {
+            logger.error("用户搜索失败：\(error.localizedDescription, privacy: .public)")
+            return []
+        }
+    }
+
+    /// `POST /users/lookup-by-name {usernames}` → `{status, data:{name:{id,nickname}|null}}`。
+    /// Bangumi 站内绝交名单存的是 username，消息里带的是 uid —— 据此把 username 解析成 uid。
+    /// 解不出的名字后端回 null，这里直接丢弃。失败返回空，不抛（屏蔽解析不该打断主流程）。
+    func lookupUsersByName(_ usernames: [String]) async -> [String: Int64] {
+        guard !usernames.isEmpty else { return [:] }
+        struct Envelope: Decodable {
+            let status: Bool
+            let data: [String: Entry?]
+            struct Entry: Decodable { let id: FlexInt64 }
+        }
+        do {
+            var request = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("users/lookup-by-name"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["usernames": usernames])
+            let (data, response) = try await session.data(for: authorized(request))
+            try Self.ensureHTTPOK(response)
+            let env = try decoder.decode(Envelope.self, from: data)
+            guard env.status else { return [:] }
+            return env.data.reduce(into: [String: Int64]()) { acc, pair in
+                if let entry = pair.value { acc[pair.key] = entry.id.value }
+            }
+        } catch {
+            logger.error("username→uid 解析失败：\(error.localizedDescription, privacy: .public)")
+            return [:]
+        }
+    }
+
     // MARK: - 认证
 
     /// ⚠️ **未认证时返回 HTTP 200 + `{"status":false}`，不是 401。**

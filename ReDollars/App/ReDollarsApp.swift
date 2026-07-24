@@ -10,6 +10,10 @@ struct ReDollarsApp: App {
     /// 后端鉴权（与 Bangumi cookie 会话相互独立，见 `RymkAuth` 文件注释）
     @State private var rymkAuth = RymkAuth()
 
+    /// 回到前台要重连 WS + 重拉最近窗口对账（后台错过的贴贴/编辑/撤回补不回来，见
+    /// `ChatStore.handleForeground`）。
+    @Environment(\.scenePhase) private var scenePhase
+
     private let container: ModelContainer?
 
     init() {
@@ -38,6 +42,12 @@ struct ReDollarsApp: App {
                 }
                 .onChange(of: session.state) { _, newValue in
                     Task { await store.applySignedInUID(newValue.uid) }
+                }
+                .onChange(of: scenePhase) { previous, phase in
+                    // 后台→前台才对账；启动首次进入（previous 非 .background）不重复劳动，
+                    // 交给 `.task` 里的 start() 正常首屏流程。
+                    guard phase == .active, previous == .background else { return }
+                    Task { await store.handleForeground() }
                 }
         }
     }

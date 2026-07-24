@@ -22,15 +22,12 @@ struct ChatScreen: View {
     @State private var sendCount = 0
     /// 每次 +1 命令倒置表回到最新（`setContentOffset(y:0)`）。
     @State private var jumpToLatestToken = 0
-    /// 每次 +1 命令倒置表跳到 `scrollToMessageID` 那条（提及 / 最早未读复用）。
-    @State private var scrollToMessageToken = 0
-    @State private var scrollToMessageID: String?
-    /// true = 目标置于屏幕顶（最早未读）；false = 居中（提及）。
-    @State private var scrollToMessageAtTop = false
+    /// 跳到某条消息（引用 / 搜索 / 通知 / 提及 / 最早未读共用）。token 变化即执行一次。
+    @State private var scrollRequest = MessageScrollRequest()
+    /// sheet 里点的跳转目标：**等 sheet 关完再跳**（见 `performPendingJump`）。
+    @State private var pendingSheetJumpID: Int64?
     /// 标题胶囊是否展开显示在线人数
     @State private var isTitleExpanded = false
-    @State private var isShowingLogin = false
-    @State private var isShowingRymkAuth = false
     @State private var isShowingSettings = false
     @State private var isSending = false
     @State private var isShowingGallery = false
@@ -44,6 +41,8 @@ struct ChatScreen: View {
     @State private var moreReactionsTarget: MessageDTO?
     /// 长按弹出的消息菜单（Telegram 式覆盖层）。
     @State private var menuState: MessageMenuState?
+    /// 用户资料卡目标（点 @提及 / 点他人头像）。
+    @State private var profileTarget: ProfileTarget?
     /// 大图 / 视频 全屏页（UIKit cell 点击上抛后由 SwiftUI present）。
     @State private var lightboxItem: LightboxItem?
     @State private var videoItem: VideoItem?
@@ -94,7 +93,10 @@ struct ChatScreen: View {
                         onCancelReply: { replyTarget = nil },
                         onCancelEdit: { cancelEdit() },
                         onTyping: { store.noteTypingActivity() },
-                        onSend: { text in submit(text) }
+                        onSend: { text in submit(text) },
+                        mentionCandidates: store.mentionCandidates,
+                        onMentionQuery: { store.updateMentionQuery($0) },
+                        onPickMention: { store.notePickedMention($0) }
                     )
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTopY = $0 }
@@ -115,23 +117,17 @@ struct ChatScreen: View {
                 .sheet(isPresented: $isShowingGallery) {
                     GalleryView(store: store)
                 }
-                .sheet(isPresented: $isShowingLogin) {
-                    LoginSheet(session: session)
-                }
-                .sheet(isPresented: $isShowingRymkAuth) {
-                    RymkAuthSheet(auth: rymkAuth, engine: session.engine)
-                }
-                .sheet(isPresented: $isShowingNotifications) {
+                .sheet(isPresented: $isShowingNotifications, onDismiss: performPendingJump) {
                     NotificationsSheet(store: store) { messageId in
-                        jump(to: messageId)
+                        pendingSheetJumpID = messageId
                     }
                 }
                 .navigationDestination(isPresented: $isShowingSettings) {
-                    SettingsView(session: session)
+                    SettingsView(session: session, store: store, rymkAuth: rymkAuth)
                 }
-                .sheet(isPresented: $isShowingSearch) {
+                .sheet(isPresented: $isShowingSearch, onDismiss: performPendingJump) {
                     SearchSheet(store: store) { messageId in
-                        jump(to: messageId)
+                        pendingSheetJumpID = messageId
                     }
                 }
                 .sheet(item: $moreReactionsTarget) { target in
@@ -173,6 +169,33 @@ struct ChatScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: menuState)
+        // 用户资料卡：同样是自身窗口内的浮动玻璃覆盖层。
+        .overlay {
+            if let target = profileTarget {
+                UserProfileCard(
+                    uid: target.uid,
+                    fallbackName: target.name,
+                    isBlocked: store.isBlocked(target.uid),
+                    canBlock: target.uid != store.currentUID,
+                    load: { await store.userProfile(uid: $0) },
+                    onToggleBlock: { store.setBlocked(target.uid, !store.isBlocked(target.uid)) },
+                    onOpenBangumi: { url in openURL(url); profileTarget = nil },
+                    onDismiss: { profileTarget = nil }
+                )
+            }
+        }
+    }
+
+    /// 资料卡目标（点 @提及 / 点他人头像）。
+    private struct ProfileTarget: Identifiable {
+        let uid: Int64
+        let name: String
+        var id: Int64 { uid }
+    }
+
+    /// 打开某 uid 的资料卡（就近取已知昵称做占位名）。
+    private func openProfile(uid: Int64) {
+        profileTarget = ProfileTarget(uid: uid, name: store.nickname(forUID: uid) ?? "uid \(uid)")
     }
 
     // MARK: - 回复 / 编辑 / 发送
@@ -201,18 +224,36 @@ struct ChatScreen: View {
     }
 
     /// 跳到某条消息（搜索/通知/回复引用共用）。**必要时先拉上下文**再滚动，
-    /// 否则目标不在已加载窗口内时 `scrollToRow` 找不到、点了没反应（用户实测搜索点击无效）。
-    private func jump(to messageId: Int64, atTop: Bool = false) {
+    /// 否则目标不在已加载窗口内时找不到行、点了没反应（用户实测搜索点击无效）。
+    private func jump(to messageId: Int64) {
         Task { @MainActor in
             guard await store.loadContextIfNeeded(messageId: messageId) else { return }
-            scrollToMessageID = MessageGrouping.Item.messageID(messageId)
-            scrollToMessageAtTop = atTop
-            scrollToMessageToken += 1
+            requestScroll(to: messageId)
         }
+    }
+
+    /// 目标已在列表里，直接下达滚动指令（提及 / 最早未读）。
+    private func requestScroll(to messageId: Int64, atTop: Bool = false, highlight: Bool = true) {
+        scrollRequest = MessageScrollRequest(
+            token: scrollRequest.token + 1,
+            id: MessageGrouping.Item.messageID(messageId),
+            atTop: atTop,
+            highlight: highlight
+        )
+    }
+
+    /// sheet 关闭后再跳。
+    /// ⚠️ 不能在 sheet 里直接 `dismiss()` + 跳 —— 关闭转场与滚动动画同时跑，
+    /// 落点会被转场期间的布局搅乱（用户实测搜索跳转不准）。
+    private func performPendingJump() {
+        guard let id = pendingSheetJumpID else { return }
+        pendingSheetJumpID = nil
+        jump(to: id)
     }
 
     /// 统一的发送入口：编辑态走编辑接口，否则正常发送（带可选回复前缀）。
     private func submit(_ text: String) {
+        store.clearMentions()
         if let editing = editingTarget {
             let id = editing.id.value
             editingTarget = nil
@@ -329,39 +370,11 @@ struct ChatScreen: View {
                 Label("图片墙", systemImage: "photo.on.rectangle")
             }
 
+            // 账号与授权（登录 Bangumi / 授权 Re:Dollars）都收进「设置」里，含两者区别说明。
             Button {
                 isShowingSettings = true
             } label: {
                 Label("设置", systemImage: "gearshape")
-            }
-
-            // 后端鉴权与 Bangumi 会话彼此独立，因此单列一项。
-            // 前置是 Bangumi 已登录 —— 授权链要经过已登录的 bgm.tv 页面。
-            if session.state.isSignedIn {
-                Button {
-                    guard rymkAuth.beginAuthorization(force: rymkAuth.isAuthorized) else { return }
-                    isShowingRymkAuth = true
-                } label: {
-                    Label(
-                        rymkAuth.isAuthorized ? "重新授权后端" : "授权后端",
-                        systemImage: rymkAuth.isAuthorized ? "checkmark.seal" : "key"
-                    )
-                }
-            }
-
-            // 登录 / 退出互斥出现
-            if session.state.isSignedIn {
-                Button(role: .destructive) {
-                    session.signOut()
-                } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } else {
-                Button {
-                    isShowingLogin = true
-                } label: {
-                    Label("登录 Bangumi", systemImage: "person.crop.circle.badge.plus")
-                }
             }
         } label: {
             // ⚠️ 这里**不要**再加 floatingSurface —— 系统工具栏在 iOS 26 上
@@ -390,9 +403,7 @@ struct ChatScreen: View {
             },
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
-            scrollToMessageToken: scrollToMessageToken,
-            scrollToMessageID: scrollToMessageID,
-            scrollToMessageAtTop: scrollToMessageAtTop,
+            scrollRequest: scrollRequest,
             onMessageLongPress: { item, frame in
                 menuState = MessageMenuState(message: item.message!, anchorFrame: frame)
             },
@@ -437,9 +448,7 @@ struct ChatScreen: View {
                     tint: .accentColor
                 ) {
                     guard let target = store.consumeNextMention() else { return }
-                    scrollToMessageID = MessageGrouping.Item.messageID(target)
-                    scrollToMessageAtTop = false     // 提及：居中定位
-                    scrollToMessageToken += 1
+                    requestScroll(to: target)   // 提及：居中定位 + 高亮
                 }
             }
 
@@ -454,9 +463,8 @@ struct ChatScreen: View {
                     // Telegram 式两段跳：有未读 → 先到最早未读（置顶，往下就是新消息）；
                     // 消费锚点后保留徽标，下一跳（firstUnreadID 已空）才真正回到最底。
                     if let firstUnread = store.firstUnreadID {
-                        scrollToMessageID = MessageGrouping.Item.messageID(firstUnread)
-                        scrollToMessageAtTop = true
-                        scrollToMessageToken += 1
+                        // 置顶（往下就是新消息）；已有未读分隔线引导，不再高亮。
+                        requestScroll(to: firstUnread, atTop: true, highlight: false)
                         store.consumeFirstUnread()
                     } else {
                         store.markCaughtUp()
@@ -531,8 +539,9 @@ struct ChatScreen: View {
             onVideoTap: { urlString in
                 if let url = AppConfig.mediaURL(urlString) { videoItem = VideoItem(url: url) }
             },
-            onOpenURL: { url in openURL(url) }
+            onOpenURL: { url in openURL(url) },
             // onToggleSpoiler 由 InvertedMessageList 内部接管（列表状态）。
+            onOpenProfile: { uid in openProfile(uid: uid) }
         )
     }
 
@@ -565,6 +574,12 @@ private struct ChatComposer: View {
     /// 内容变化时通知（驱动 typing_start，store 内部去抖/自动 stop）。
     let onTyping: () -> Void
     let onSend: (String) -> Void
+    /// @ 提及自动补全：候选列表（store 搜索结果）。
+    let mentionCandidates: [UserSearchResult]
+    /// 光标处 `@query` 变化（→ store 去抖搜索）。
+    let onMentionQuery: (String?) -> Void
+    /// 选中某候选（→ store 记入缓存 + 收起候选；本地已完成文本插入）。
+    let onPickMention: (UserSearchResult) -> Void
 
     private let uploadApi = UploadApi()
     @State private var photoItems: [PhotosPickerItem] = []
@@ -572,6 +587,9 @@ private struct ChatComposer: View {
     @State private var showFileImporter = false
     @State private var uploadStatus: String?
     @State private var recorder = VoiceRecorder()
+    /// 待插入补全（token 递增触发 ChatInputTextView 应用一次）。
+    @State private var mentionInsertion: MentionInsertion?
+    @State private var mentionToken = 0
 
     /// 有没有可发送的内容。**trim 后判空** —— 纯空格不算，不切发送键。
     private var canSend: Bool {
@@ -590,6 +608,9 @@ private struct ChatComposer: View {
             }
             if recorder.phase == .idle, isEditing || replyTarget != nil {
                 contextStrip
+            }
+            if recorder.phase == .idle, !showSmilies, !mentionCandidates.isEmpty {
+                mentionSuggestions
             }
             switch recorder.phase {
             case .idle: composerRow
@@ -613,6 +634,7 @@ private struct ChatComposer: View {
         .animation(.snappy(duration: 0.22), value: replyTarget?.id.value)
         .animation(.snappy(duration: 0.22), value: isEditing)
         .animation(.snappy(duration: 0.25), value: showSmilies)
+        .animation(.snappy(duration: 0.2), value: mentionCandidates.map(\.id))
         // 键盘弹出 → 收表情面板（面板与键盘互斥，对照 Android `LaunchedEffect(imeVisible)`）。
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             showSmilies = false
@@ -683,6 +705,48 @@ private struct ChatComposer: View {
         .transition(.opacity)
     }
 
+    /// @ 提及候选条：浮动玻璃卡片，每行头像 + 昵称 + @username，点选完成补全。
+    /// 对照 android `MentionSuggestions`，原生玻璃样式（不用 Material 面板色）。
+    private var mentionSuggestions: some View {
+        let shown = Array(mentionCandidates.prefix(6))
+        return VStack(spacing: 0) {
+            ForEach(shown) { user in
+                Button {
+                    pickMention(user)
+                } label: {
+                    HStack(spacing: 8) {
+                        AvatarView(url: user.avatarURL, size: 28)
+                        Text(user.displayName)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Text("@\(user.username)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if user.id != shown.last?.id {
+                    Divider().padding(.leading, 48)
+                }
+            }
+        }
+        .floatingSurface(in: .rect(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 2)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    /// 选中候选：本地插入 `@username `（token 驱动 ChatInputTextView），并通知 store 记缓存/收候选。
+    private func pickMention(_ user: UserSearchResult) {
+        mentionToken += 1
+        mentionInsertion = MentionInsertion(token: mentionToken, username: user.username)
+        onPickMention(user)
+    }
+
     private var composerRow: some View {
         FloatingGroup(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
@@ -726,7 +790,9 @@ private struct ChatComposer: View {
                     ChatInputTextView(
                         text: $text,
                         isEnabled: !isSending,
-                        maxLines: 5
+                        maxLines: 5,
+                        onMentionQueryChange: { onMentionQuery($0) },
+                        mentionInsertion: mentionInsertion
                     )
                     .overlay(alignment: .leading) {
                         if text.isEmpty {

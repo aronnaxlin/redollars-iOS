@@ -49,6 +49,19 @@ actor DollarsSocket {
         logger.info("WS 主动断开")
     }
 
+    /// 回到前台时强制重连。
+    /// ⚠️ 后台期间系统会挂起进程、关掉 socket，但 `receive()` **不一定已经抛错**（进程被冻结，
+    /// 错误还没送达）—— 于是既不重连、也收不到新帧，界面停在离线那一刻。前台主动重开兜底。
+    /// `openSocket` 内部 `teardown()` 会取消旧 receive loop，配合 catch 里的 `!Task.isCancelled`
+    /// 守卫，杜绝旧 loop 抛错后再排一个竞争的重连。
+    func reconnect() {
+        guard !isStopping else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        logger.info("WS 前台强制重连")
+        openSocket()
+    }
+
     /// 拿到 uid 后补发 identify。
     /// ⚠️ 冷启动时 uid 必然为空（来自页面 JS），此时只能发不带 uid 的 identify，
     /// 而后端按 uid + 内容哈希登记 pending —— 不补发则 tempId 永不回传（`SPIKE.md` §2 坑 4）。
@@ -139,7 +152,10 @@ actor DollarsSocket {
                     break
                 }
             } catch {
-                guard !isStopping else { return }
+                // `!Task.isCancelled`：本 loop 被 `teardown()` 主动取消（重连/前台重开）时，
+                // 旧 socket 的 receive 会抛错 —— 若不拦，就会再排一个重连，把刚开的新 socket
+                // 拆掉，形成「每 reconnectDelay 自我重连」的风暴。取消是我方主动行为，不补重连。
+                guard !isStopping, !Task.isCancelled else { return }
                 logger.error("WS 接收中断：\(error.localizedDescription, privacy: .public)")
                 scheduleReconnect()
                 return

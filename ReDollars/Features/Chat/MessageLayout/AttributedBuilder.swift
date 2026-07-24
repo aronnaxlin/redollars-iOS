@@ -13,6 +13,8 @@ extension NSAttributedString.Key {
     ///（蓝色），在己方蓝气泡上犯冲且不受 foregroundColor 控制；自定义 key 只承载
     /// 命中目标，颜色完全由构建时的属性决定。TextKitView.url(at:) 按此 key 命中。
     static let chatLink = NSAttributedString.Key("chatLink")
+    /// 提及命中目标（uid，`NSNumber`）。点它开资料卡，不再跳 bgm 网页。
+    static let chatMention = NSAttributedString.Key("chatMention")
 }
 
 enum AttributedBuilder {
@@ -103,8 +105,9 @@ enum AttributedBuilder {
                 var attrs = base(style)
                 attrs[.font] = style.metrics.bodyBold
                 attrs[.foregroundColor] = style.linkColor
-                if let url = URL(string: "\(AppConfig.bgmHost.absoluteString)/user/\(id)") {
-                    attrs[.chatLink] = url
+                // 点提及开资料卡（uid 承载在 .chatMention），不再跳 bgm 网页。
+                if let uid = Int64(id) {
+                    attrs[.chatMention] = NSNumber(value: uid)
                 }
                 out.append(NSAttributedString(string: "@\(name)", attributes: attrs))
 

@@ -75,9 +75,12 @@ final class BangumiSession {
         await refreshUIDFromHomepage()
     }
 
-    func signOut() {
+    /// 退出登录：清本地 uid 缓存 + 状态置未登录 + **清空 WebView 的 bgm 会话 cookie 并重置到登录页**。
+    /// 只做前两步会残留 WebView 登录态，导致「重新登录」秒过原账号（见 `engine.clearBangumiSession`）。
+    func signOut() async {
         defaults.removeObject(forKey: Self.uidKey)
         state = .signedOut
+        await engine.clearBangumiSession()
     }
 
     // MARK: - 判定与提取

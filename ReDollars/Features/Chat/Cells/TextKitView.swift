@@ -63,6 +63,16 @@ final class TextKitView: UIView {
     /// 点击处的链接（严格命中字形矩形，避免行尾空白误触）。
     /// 读自定义 `.chatLink`（不用系统 .link —— 会被 TextKit 强制默认蓝，见 AttributedBuilder）。
     func url(at point: CGPoint) -> URL? {
+        attribute(.chatLink, at: point) as? URL
+    }
+
+    /// 点击处的提及 uid（`.chatMention`，同样严格命中字形矩形）。开资料卡用。
+    func mentionUID(at point: CGPoint) -> Int64? {
+        (attribute(.chatMention, at: point) as? NSNumber)?.int64Value
+    }
+
+    /// 命中点所在字形上的某个属性（命中失败返回 nil）。
+    private func attribute(_ key: NSAttributedString.Key, at point: CGPoint) -> Any? {
         guard storage.length > 0 else { return nil }
         let index = layoutManager.characterIndex(
             for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
@@ -71,7 +81,7 @@ final class TextKitView: UIView {
         let glyphRect = layoutManager.boundingRect(
             forGlyphRange: NSRange(location: glyphIndex, length: 1), in: container)
         guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
-        return storage.attribute(.chatLink, at: index, effectiveRange: nil) as? URL
+        return storage.attribute(key, at: index, effectiveRange: nil)
     }
 
     // MARK: - 表情：叠加视图（动图真播放）

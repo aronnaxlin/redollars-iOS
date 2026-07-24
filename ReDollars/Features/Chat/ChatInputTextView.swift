@@ -31,6 +31,12 @@ import UIKit
 ///
 /// `UIViewRepresentable.sizeThatFits(_:uiView:context:)` 由 SwiftUI 带着**确定的建议宽度**
 /// 主动来问，宽度变化会自动重问，既不需要回传 state，也不存在陈旧宽度。
+/// 一次「把补全选中的用户插进输入框」的指令（token 变化即执行一次）。
+struct MentionInsertion: Equatable {
+    let token: Int
+    let username: String
+}
+
 struct ChatInputTextView: UIViewRepresentable {
 
     @Binding var text: String
@@ -38,6 +44,10 @@ struct ChatInputTextView: UIViewRepresentable {
     let isEnabled: Bool
     /// 超过这个行数就在内部滚动，不再长高。
     let maxLines: Int
+    /// 光标处的 `@query`（无则 nil）。@ 提及自动补全的输入信号。
+    var onMentionQueryChange: (String?) -> Void = { _ in }
+    /// 待插入的补全（token 变化即把光标处 `@query` 替换成 `@username `）。
+    var mentionInsertion: MentionInsertion? = nil
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -68,6 +78,13 @@ struct ChatInputTextView: UIViewRepresentable {
 
         if view.isEditable != isEnabled {
             view.isEditable = isEnabled
+        }
+
+        // 补全插入：token 变化时把光标处 `@query` 换成 `@username `（一次）。
+        if let insertion = mentionInsertion,
+           insertion.token != context.coordinator.lastInsertionToken {
+            context.coordinator.lastInsertionToken = insertion.token
+            context.coordinator.applyMention(insertion.username, to: view)
         }
     }
 
@@ -100,6 +117,14 @@ struct ChatInputTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
 
         var parent: ChatInputTextView
+        /// 上一次应用过的插入 token（防重复应用）。
+        var lastInsertionToken = 0
+        /// 上次检测到的光标处 `@query` 的完整 range（含 `@`），插入时据此替换。
+        private var mentionRange: NSRange?
+
+        /// `(^|\s)@(query)$` —— 光标前紧邻的 @提及片段（query 为非空白，1–30 长）。
+        private static let mentionRegex = try? NSRegularExpression(
+            pattern: "(?:^|\\s)@(\\S{1,30})$", options: [])
 
         init(parent: ChatInputTextView) {
             self.parent = parent
@@ -110,6 +135,65 @@ struct ChatInputTextView: UIViewRepresentable {
             // 组字中的文本也要同步给绑定，发送键才会即时出现（Telegram 的行为）。
             parent.text = textView.text
             // 内容超过上限后靠内部滚动，光标可能跑到可视区外，主动跟过去
+            textView.scrollRangeToVisible(textView.selectedRange)
+            reportMention(textView)
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            reportMention(textView)
+        }
+
+        // MARK: @ 提及
+
+        /// 计算光标处的 `@query` 并上报（组字中 / 非折叠选区 / 无匹配 → nil）。
+        private func reportMention(_ textView: UITextView) {
+            defer { }
+            // 组字期间不检测（marked text 未定，位置会乱跳）。
+            guard textView.markedTextRange == nil else {
+                clearMention()
+                return
+            }
+            let sel = textView.selectedRange
+            guard sel.length == 0 else { clearMention(); return }
+            let ns = textView.text as NSString
+            guard sel.location <= ns.length else { clearMention(); return }
+            let prefix = ns.substring(to: sel.location)
+            guard let regex = Self.mentionRegex,
+                  let match = regex.firstMatch(
+                    in: prefix, range: NSRange(location: 0, length: (prefix as NSString).length)) else {
+                clearMention()
+                return
+            }
+            let queryRange = match.range(at: 1)             // query（不含 @）
+            let query = (prefix as NSString).substring(with: queryRange)
+            // 完整 @query range（含前导 @）：query 起点前一位就是 @。
+            mentionRange = NSRange(location: queryRange.location - 1, length: queryRange.length + 1)
+            parent.onMentionQueryChange(query)
+        }
+
+        private func clearMention() {
+            if mentionRange != nil { mentionRange = nil }
+            parent.onMentionQueryChange(nil)
+        }
+
+        /// 把光标处的 `@query` 替换成 `@username `，光标落到其后。
+        func applyMention(_ username: String, to textView: UITextView) {
+            guard !username.isEmpty else { return }
+            let ns = textView.text as NSString
+            let range = mentionRange ?? textView.selectedRange   // 兜底：无检测则插在光标处
+            guard range.location + range.length <= ns.length else { return }
+            let insert = "@\(username) "
+            let replaced = ns.replacingCharacters(in: range, with: insert)
+            textView.text = replaced
+            let caret = range.location + (insert as NSString).length
+            textView.selectedRange = NSRange(location: caret, length: 0)
+            mentionRange = nil
+            // 绑定回写放到下一拍，避免「view update 期间改 state」告警。
+            let parent = parent
+            DispatchQueue.main.async {
+                parent.text = replaced
+                parent.onMentionQueryChange(nil)
+            }
             textView.scrollRangeToVisible(textView.selectedRange)
         }
     }

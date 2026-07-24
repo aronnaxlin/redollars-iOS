@@ -27,6 +27,11 @@ final class BangumiWebEngine: NSObject {
     @ObservationIgnored
     var onNavigationFinished: ((URL?) -> Void)?
 
+    /// 从登录态 bgm 页面收割到的 `data_ignore_users`（混合 uid 与 username 的字符串数组）。
+    /// 对照 android 的 `onIgnoreList` —— Bangumi 把绝交名单渲染进登录页的这个全局变量。
+    @ObservationIgnored
+    var onIgnoreListHarvested: (([String]) -> Void)?
+
     /// 发帖结果由 JS 桥异步送回，用 continuation 接住
     @ObservationIgnored
     private var postContinuation: CheckedContinuation<PostResult, Never>?
@@ -161,6 +166,37 @@ final class BangumiWebEngine: NSObject {
         webView.load(URLRequest(url: url))
     }
 
+    // MARK: - 退出登录
+
+    /// 清空 WebView 登录态。
+    ///
+    /// ⚠️ 只清本地 uid 缓存**不够** —— WebView 里 bgm 的 `chii_auth` 会话 cookie 还在，
+    /// `/login` 会被 bgm 自动重定向回已登录页，用户「重新登录」点个完成就又是原账号
+    /// （用户实测）。这里把 bgm 站点 cookie（含会话）连同 auth.ry.mk 的一并删掉，再把页面
+    /// 重置到干净的 `/login`，确保下次登录是真正的重新登录、可换账号。
+    func clearBangumiSession() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let cookies = await withCheckedContinuation { (cont: CheckedContinuation<[HTTPCookie], Never>) in
+            store.getAllCookies { cont.resume(returning: $0) }
+        }
+        var removed = 0
+        for cookie in cookies where Self.isBangumiCookie(cookie) {
+            await store.deleteCookie(cookie)
+            removed += 1
+        }
+        currentURL = nil
+        load("/login")
+        logger.info("已清空 WebView 登录态（删除 \(removed) 个 bgm cookie）")
+    }
+
+    /// bgm 三镜像域的 cookie（含 `chii_auth` 会话）。
+    /// ⚠️ **只清 bgm，不碰 `ry.mk`** —— 那里有媒体走 Cloudflare 挑战拿到的 `cf_clearance`，
+    /// 清掉会害得图片/视频要重新解挑战。rymk-auth 的 JWT 在 Keychain，由 `RymkAuth.signOut` 单独清。
+    private static func isBangumiCookie(_ cookie: HTTPCookie) -> Bool {
+        let d = cookie.domain
+        return d.contains("bgm.tv") || d.contains("bangumi.tv") || d.contains("chii.in")
+    }
+
     // MARK: - 凭证
 
     /// 读 bgm.tv 域下的 cookie。
@@ -278,6 +314,45 @@ extension BangumiWebEngine: WKNavigationDelegate {
         currentURL = webView.url
         logger.debug("导航完成：\(webView.url?.absoluteString ?? "?", privacy: .public)")
         onNavigationFinished?(webView.url)
+        harvestIgnoreListIfPossible(webView.url)
+    }
+
+    /// 主动收割一次站内绝交名单。
+    /// 已在 bgm 页就地取；否则先导航到首页（`didFinish` 会自动收割）。
+    /// **冷启动已登录（uid 有缓存）时不会加载任何 bgm 页 → 收割永不触发**，故需要这个主动入口。
+    func refreshIgnoreList() {
+        if let host = currentURL?.host(), host.contains("bgm.tv") {
+            harvestIgnoreListIfPossible(currentURL)
+        } else if !isLoading {
+            load(AppConfig.uidExtractionPath)   // 首页是完整登录页，含 data_ignore_users
+        }
+    }
+
+    /// 任意登录态 bgm 页面（排除 oauth 中转）加载完就收割一次绝交名单。
+    /// 对照 android `onPageFinished` 里的 IGNORE_JS。
+    private func harvestIgnoreListIfPossible(_ url: URL?) {
+        guard onIgnoreListHarvested != nil,
+              let host = url?.host(), host.contains("bgm.tv"),
+              url?.path().contains("/oauth/") != true else { return }
+        let js = """
+        (function () {
+          try {
+            if (typeof data_ignore_users === 'undefined' || !data_ignore_users) return null;
+            return JSON.stringify(Array.prototype.map.call(data_ignore_users, String));
+          } catch (e) { return null; }
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] value, _ in
+            guard let self else { return }
+            guard let json = value as? String,
+                  let data = json.data(using: .utf8),
+                  let list = try? JSONDecoder().decode([String].self, from: data) else {
+                self.logger.info("收割绝交名单：页面无 data_ignore_users（\(url?.path() ?? "?", privacy: .public)）")
+                return
+            }
+            self.logger.info("收割绝交名单：\(list.count) 条")
+            self.onIgnoreListHarvested?(list)
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
