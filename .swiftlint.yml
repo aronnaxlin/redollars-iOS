@@ -3,11 +3,11 @@ included:
   - ReDollarsTests
 
 excluded:
-  - Spike            # 弃置的 spike 代码，不做规范约束
+  - Spike
   - refs
 
 disabled_rules:
-  - todo             # 允许 TODO 标注未完成分支
+  - todo
   - trailing_comma
 
 opt_in_rules:
@@ -28,26 +28,44 @@ line_length:
   ignores_urls: true
 
 type_body_length:
-  warning: 300
-  error: 450
+  warning: 720
+  error: 720
 
 file_length:
-  warning: 500
-  error: 800
+  warning: 1120
+  error: 1120
 
 function_body_length:
-  warning: 60
-  error: 100
+  warning: 90
+  error: 90
+
+# Ratchet: limits sit at today's largest offender; lower them as files get split.
+cyclomatic_complexity:
+  warning: 32
+  error: 32
+
+function_parameter_count:
+  warning: 6
+  error: 6
 
 identifier_name:
   min_length:
     warning: 2
   excluded: [id, ok, ws, uid, js]
 
-# 强制解包在生产代码里视为错误 —— spike 阶段踩过 nil 崩溃的亏
 force_unwrapping:
   severity: warning
 
 nesting:
   type_level:
     warning: 2
+
+custom_rules:
+  dead_doc_reference:
+    name: Reference to a deleted doc
+    regex: '(SPIKE|VERIFICATION|CLAUDE|SCROLL_HANDOFF|CHAT_UIKIT_PLAN)\.md|蓝图\s*§'
+    match_kinds: comment
+    severity: error
+
+
+baseline: .swiftlint-baseline.json

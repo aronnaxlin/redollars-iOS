@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// iMessage 式气泡（蓝图 §2.3）。
+/// iMessage 式气泡。
 ///
 /// **与 Dollars 固有形态的冲突，当前的临时取舍**：
 /// Dollars 是公共群聊，每条消息带 `color`（每用户一色），而 iMessage 只有双色模型。
 /// 当前做法：**他人气泡统一灰底，把 `color` 用在昵称上**，保证可读性与 iMessage 观感；
-/// 彩色气泡方案留待 Phase 2 与富文本渲染一起评估。此决策记录在蓝图 §2.3。
+/// 彩色气泡方案留待 Phase 2 与富文本渲染一起评估。
 struct MessageBubble: View {
 
     let item: MessageGrouping.Item

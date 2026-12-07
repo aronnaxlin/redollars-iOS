@@ -3,7 +3,7 @@ import OSLog
 
 /// 后端 REST 客户端（对标 Android 的 `RestApi.kt`）。
 ///
-/// ⚠️ **端点响应形状不统一**（`VERIFICATION.md` M1，Phase 0 实测确认）：
+/// ⚠️ **端点响应形状不统一**（Phase 0 实测确认）：
 /// - `GET /messages` 返回**裸数组**
 /// - `/search`、`/gallery`、`/notifications`、`/users/*`、`/favorites` 返回**信封** `{status:true, ...}`
 ///
@@ -65,12 +65,12 @@ actor RestClient {
     }
 
     /// 补洞：断线重连后拿本地最大 db id 拉增量。
-    /// ⚠️ 用 `dbId` 而非 `id` —— 两者同值但分页语义不同（`VERIFICATION.md` M2）。
+    /// ⚠️ 用 `dbId` 而非 `id` —— 两者同值但分页语义不同。
     func messages(sinceDbID id: FlexInt64, limit: Int = 200) async throws -> [MessageDTO] {
         try await getBareArray("messages", query: ["since_db_id": id.description, "limit": String(limit)])
     }
 
-    /// 单条消息的上下文 —— 通知点击深链跳转用（`VERIFICATION.md` F4）。
+    /// 单条消息的上下文 —— 通知点击深链跳转用。
     func context(of id: FlexInt64) async throws -> [MessageDTO] {
         try await getBareArray("messages/context/\(id.description)", query: [:])
     }
@@ -325,7 +325,6 @@ actor RestClient {
 
     /// ⚠️ **未认证时返回 HTTP 200 + `{"status":false}`，不是 401。**
     /// 判定必须看 `status` 字段而非 HTTP 状态码，否则会把未登录误判为已登录
-    /// （`VERIFICATION.md` M3）。
     func isAuthenticated() async throws -> Bool {
         struct AuthMeEnvelope: Decodable {
             let status: Bool

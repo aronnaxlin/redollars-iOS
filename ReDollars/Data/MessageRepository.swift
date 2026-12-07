@@ -103,7 +103,7 @@ actor MessageRepository {
 
     /// 断线重连后补齐缺口。
     ///
-    /// ⚠️ 游标用 **`dbId`** 而非 `id`（`VERIFICATION.md` M2：两者同值但分页语义不同）。
+    /// ⚠️ 游标用 **`dbId`** 而非 `id`（两者同值但分页语义不同）。
     /// 不补洞的后果：断线期间的消息永久缺失，且因为 WS 只推增量，界面上看不出少了东西。
     func recoverGap() async throws -> [MessageDTO]? {
         // ?? 的右侧是 autoclosure，不支持 await —— 必须拆开写

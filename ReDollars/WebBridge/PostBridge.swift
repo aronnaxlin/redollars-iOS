@@ -5,7 +5,7 @@ import WebKit
 ///
 /// **为什么必须走 WebView**：后端拿不到用户的 httpOnly `chii_auth` cookie，
 /// 而原生 HTTP 栈即使携带完整 cookie 也会被 Bangumi **静默忽略**
-/// （返回 HTTP 200 + 整页 HTML，消息不入库）—— Phase 0 已在 iOS 上实测坐实（`SPIKE.md` §2）。
+/// （返回 HTTP 200 + 整页 HTML，消息不入库）—— Phase 0 已在 iOS 上实测坐实。
 enum PostBridge {
 
     /// JS 桥的消息处理器名。

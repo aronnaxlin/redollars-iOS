@@ -1,8 +1,7 @@
 import Foundation
 
-/// 端点与协议常量（对标 Android 的 `Config.kt`，蓝图 §4.1）。
+/// 端点与协议常量（对标 Android 的 `Config.kt`）。
 ///
-/// 常量值均经 Phase 0 spike 实测确认，见 `SPIKE.md`。
 enum AppConfig {
 
     // MARK: - 端点
@@ -11,7 +10,7 @@ enum AppConfig {
     static let websocket = URL(string: "wss://rd.ry.mk/ws")!
 
     /// 登录与发帖统一用这个域。**发帖必须在此域内同源发出**，
-    /// 原生 HTTP 栈携带 cookie 会被 Bangumi 静默忽略（`SPIKE.md` §2 实测）。
+    /// 原生 HTTP 栈携带 cookie 会被 Bangumi 静默忽略。
     static let bgmHost = URL(string: "https://bgm.tv")!
     static let dollarsPost = "https://bgm.tv/dollars?ajax=1"
 
@@ -39,25 +38,25 @@ enum AppConfig {
 
     /// 发帖 JS 桥的兜底超时。`evaluateJavaScript` 对 async IIFE 会立即返回
     /// "unsupported type" 错误（**那不是失败**），真正结果只由 JS 桥回调给出，
-    /// 因此必须有独立超时防永久挂起（`SPIKE.md` §2 坑 3）。
+    /// 因此必须有独立超时防永久挂起。
     static let postBridgeTimeout: Duration = .seconds(20)
 
-    /// `online_count_update` 实测约 0.7 帧/秒，UI 更新必须节流（`SPIKE.md` §3）。
+    /// `online_count_update` 实测约 0.7 帧/秒，UI 更新必须节流。
     static let onlineCountDebounce: Duration = .seconds(1)
 
     /// `WKWebsiteDataStore` 的 cookie 从磁盘异步加载，冷启动瞬时读会得到空集。
-    /// 启动态判定必须重试至非空（`SPIKE.md` §1 坑 1）。
+    /// 启动态判定必须重试至非空。
     static let cookieLoadRetries = 8
     static let cookieLoadRetryDelay: Duration = .milliseconds(150)
 
     // MARK: - 凭证
 
     /// **登录态的唯一判据**。`chii_sec_id` 匿名访客也会被种，
-    /// 用它判断登录会产生假阳性（Phase 0 踩过，`SPIKE.md` §1）。
+    /// 用它判断登录会产生假阳性。
     static let authCookieName = "chii_auth"
 
     /// `CHOBITS_UID` 只在**首页**的全局 JS 变量里有；
-    /// `/dollars` 是极简壳页面（整页仅 1 个 `<script>`），取不到（`SPIKE.md` §1 坑 2）。
+    /// `/dollars` 是极简壳页面（整页仅 1 个 `<script>`），取不到。
     static let uidExtractionPath = "/"
 
     // MARK: - 工具

@@ -5,7 +5,7 @@ import OSLog
 ///
 /// ⚠️ **生命周期必须挂在 App/Scene 级，不能绑到任何单个视图。**
 /// Phase 0 踩过：把接收循环绑在 `View.onDisappear` 上，切换标签页即被取消 ——
-/// 症状是发送正常、心跳照发、连接看似活着，但再也收不到任何帧（`SPIKE.md` §3 坑 6）。
+/// 症状是发送正常、心跳照发、连接看似活着，但再也收不到任何帧。
 actor DollarsSocket {
 
     private let logger = Logger(subsystem: "mk.ry.redollars", category: "socket")
@@ -64,7 +64,7 @@ actor DollarsSocket {
 
     /// 拿到 uid 后补发 identify。
     /// ⚠️ 冷启动时 uid 必然为空（来自页面 JS），此时只能发不带 uid 的 identify，
-    /// 而后端按 uid + 内容哈希登记 pending —— 不补发则 tempId 永不回传（`SPIKE.md` §2 坑 4）。
+    /// 而后端按 uid + 内容哈希登记 pending —— 不补发则 tempId 永不回传。
     func updateUID(_ uid: String) async {
         guard self.uid != uid else { return }
         self.uid = uid

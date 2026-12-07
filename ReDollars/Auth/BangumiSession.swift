@@ -41,7 +41,7 @@ final class BangumiSession {
     /// 冷启动时确定登录态。
     ///
     /// ⚠️ 必须用**带重试**的 cookie 读取：cookie store 异步加载，
-    /// 启动瞬间读会得到空集，直接判定会把已登录用户误判为未登录（`SPIKE.md` §1 坑 1）。
+    /// 启动瞬间读会得到空集，直接判定会把已登录用户误判为未登录。
     func restore() async {
         let cookies = await engine.bangumiCookiesAtLaunch()
         let names = cookies.map(\.name).sorted().joined(separator: ", ")
@@ -53,7 +53,6 @@ final class BangumiSession {
         }
 
         // uid 来自页面 JS，冷启动时没有页面 —— 所以必须持久化，不能每次现取
-        // （`SPIKE.md` §1 坑 2）
         if let cached = cachedUID {
             logger.info("冷启动：已登录，uid=\(cached)（来自缓存）")
             state = .signedIn(uid: cached)
@@ -89,7 +88,7 @@ final class BangumiSession {
     ///
     /// Phase 0 踩过：判据写成「`chii_auth` 或 `chii_sec_id` 任一命中」，
     /// 而 `chii_sec_id` **匿名访客访问 bgm.tv 也会被种** —— 于是从未登录过却一直
-    /// 报「已登录」，是个假阳性（`SPIKE.md` §1）。
+    /// 报「已登录」，是个假阳性。
     static func isSignedIn(_ cookies: [HTTPCookie]) -> Bool {
         cookies.contains { $0.name == AppConfig.authCookieName && !$0.value.isEmpty }
     }

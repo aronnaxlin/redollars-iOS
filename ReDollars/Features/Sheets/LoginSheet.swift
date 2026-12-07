@@ -3,7 +3,7 @@ import SwiftUI
 /// Bangumi 登录。整屏 WebView，登录成功后自动关闭并回写会话。
 ///
 /// ⚠️ 用整屏而非内嵌小窗：WebView 与列表类视图同屏时曾出现过难以定位的 UIKit 崩溃
-/// （`SPIKE.md` §5，根因未查明，规避方案已内置在 `BangumiWebEngine`）。
+/// （根因未查明，规避方案已内置在 `BangumiWebEngine`）。
 /// 整屏呈现同时也更符合登录这件事本身的形态。
 struct LoginSheet: View {
 

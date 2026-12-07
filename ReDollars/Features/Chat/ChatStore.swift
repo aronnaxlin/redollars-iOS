@@ -80,7 +80,7 @@ final class ChatStore {
 
     /// 发送中的乐观气泡，按 tempID 索引
     private(set) var outbox: [String: OutboxEntry] = [:]
-    /// 已节流。原始帧约 0.7 帧/秒，直接驱动 UI 会拖累列表渲染（`SPIKE.md` §3）。
+    /// 已节流。原始帧约 0.7 帧/秒，直接驱动 UI 会拖累列表渲染。
     private(set) var onlineCount: Int = 0
     private(set) var connectionState: ConnectionState = .idle
     private(set) var typingUsers: [String: String] = [:]   // uid → nickname
@@ -278,7 +278,7 @@ final class ChatStore {
 
     /// 登录态变化时调用。
     /// ⚠️ 必须把 uid 补发给 WS —— 后端按 uid + 内容哈希登记 pending_message，
-    /// 不带 uid 时 tempId 永不回传，发送闭环会静默失败（`SPIKE.md` §2 坑 4）。
+    /// 不带 uid 时 tempId 永不回传，发送闭环会静默失败。
     func applySignedInUID(_ uid: Int64?) async {
         guard currentUID != uid else { return }
         currentUID = uid
@@ -554,7 +554,7 @@ final class ChatStore {
         guard !incoming.isEmpty else { return }
 
         // ★ tempId 回填：后端在广播时把客户端登记的 tempId 附在**消息对象内**回传，
-        // 命中即移除对应乐观气泡（`SPIKE.md` §2/§3）
+        // 命中即移除对应乐观气泡
         for message in incoming {
             if let tempID = message.tempID, outbox.removeValue(forKey: tempID) != nil {
                 logger.info("tempId 回传命中，乐观气泡已替换")

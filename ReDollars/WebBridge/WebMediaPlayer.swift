@@ -9,7 +9,7 @@ import WebKit
 /// lsky 的 clearance，所以只能让一个 WKWebView 顶层导航到视频 URL——WebKit 会渲染 media
 /// document 内联播放（与 Safari 一致），Cloudflare 质询在顶层帧内自动过。
 ///
-/// 属于 CLAUDE.md 已批准的 WKWebView 例外范畴（浏览器引擎），非新增其他 UIKit 依赖。
+/// 属于 WKWebView 例外范畴（浏览器引擎），非新增其他 UIKit 依赖。
 struct WebMediaPlayer: UIViewRepresentable {
 
     let url: URL

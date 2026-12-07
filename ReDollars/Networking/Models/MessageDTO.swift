@@ -1,6 +1,6 @@
 import Foundation
 
-/// 一条聊天消息。字段形状经 Phase 0 真机实测确认（`SPIKE.md` §3）。
+/// 一条聊天消息。字段形状经 Phase 0 真机实测确认。
 ///
 /// ⚠️ **必填字段一律用非可选类型。**
 /// Phase 0 踩过：把正文字段写成 `content: String?`（实为 `message`），
@@ -12,7 +12,7 @@ struct MessageDTO: Codable, Hashable, Sendable, Identifiable {
 
     let id: FlexInt64
     /// 与 `id` 在实测样本中同值（20/20），但**分页语义不同**：
-    /// `since_db_id` 用 `dbId`，`before_id` 用 `id`，不可混用（`VERIFICATION.md` M2）。
+    /// `since_db_id` 用 `dbId`，`before_id` 用 `id`，不可混用。
     let dbId: FlexInt64
     let uid: FlexInt64
     /// ⚠️ 后端字段名是 `message`，不是 `content`。REST 与 WS 两侧一致。
@@ -34,7 +34,7 @@ struct MessageDTO: Codable, Hashable, Sendable, Identifiable {
     let replyToID: FlexInt64?
     let isDeleted: Bool?
     /// ⚠️ **ISO 8601 字符串**（如 `"2026-07-20T08:11:24.214Z"`），不是时间戳。
-    /// `VERIFICATION.md` 当时的样本里恰好全为 null，据此误建模成 `FlexInt64?`，
+    /// 早期样本里恰好全为 null，据此误建模成 `FlexInt64?`，
     /// 导致任何一条被编辑过的消息都会让整批解码抛错。
     let editedAt: String?
     let originalContent: String?
@@ -43,7 +43,7 @@ struct MessageDTO: Codable, Hashable, Sendable, Identifiable {
     let reactions: [Reaction]?
 
     /// 客户端发送时登记的 tempId，后端在广播时回填。
-    /// ⚠️ 挂在**消息对象内**，不是帧级 —— 乐观气泡按此替换（`SPIKE.md` §3）。
+    /// ⚠️ 挂在**消息对象内**，不是帧级 —— 乐观气泡按此替换。
     let tempID: String?
 
     /// 图片元数据：`url → {width,height}`（后端 `messageService` 从 `image_metadata` 表附带）。

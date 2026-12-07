@@ -63,7 +63,7 @@ struct ImageContextMenu: ViewModifier {
 }
 
 
-/// 全屏看图（Photos/Telegram 式，自定义 —— 原生 QuickLook 无拖动下滑关闭，见 CLAUDE.md 例外）。
+/// 全屏看图（Photos/Telegram 式，自定义 —— 原生 QuickLook 无拖动下滑关闭）。
 ///
 /// 体验：工具栏**默认显示**、单击切换隐藏/显示；双指缩放、双击放大/复位；
 /// 未放大时**拖动图片下滑关闭**（跟手 + 背景渐隐 + 轻微缩小）。

@@ -3,7 +3,7 @@ import Foundation
 /// 服务端 → 客户端的 WS 帧。
 ///
 /// 权威清单见后端 `http/openapi.ts` 的 `x-realtime` 段；
-/// 帧形状经 Phase 0 实测（`SPIKE.md` §3）。
+/// 帧形状经 Phase 0 实测。
 enum WsEvent: Sendable {
     case newMessages([MessageDTO])
     case onlineCount(Int)
@@ -40,7 +40,7 @@ enum WsEventDecoder {
     }
 
     /// ⚠️ `new_messages` 的消息数组挂在 **`payload`** 键下 ——
-    /// 不是裸数组，也不是 `messages`（`SPIKE.md` §3 实测）。
+    /// 不是裸数组，也不是 `messages`。
     private struct NewMessagesFrame: Decodable {
         /// 同样用 LenientArray —— 一条坏数据不应让整帧新消息全丢
         let payload: LenientArray<MessageDTO>
@@ -166,7 +166,7 @@ private struct ReactionRemoveFrame: Decodable {
 /// 客户端 → 服务端的 WS 帧。
 enum WsCommand: Sendable {
     /// ⚠️ **必须带 uid**。后端按 uid + 内容哈希登记 pending_message，
-    /// 不带 uid 时 tempId 永不回传，闭环静默失败（`SPIKE.md` §2 坑 4）。
+    /// 不带 uid 时 tempId 永不回传，闭环静默失败。
     case identify(uid: String)
     /// **加入（开启 presence 分享）**。后端 `hub.join` 会 `identify(uid)` 并置 `sharePresence=true`，
     /// 之后本连接的 typing/presence 帧才会被广播并归属到本人（`hub.sendTyping` 前置：

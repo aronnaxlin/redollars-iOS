@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ReDollars
 
-/// iMessage 式排版的分组规则（蓝图 §2.3）。纯函数，直接测。
+/// iMessage 式排版的分组规则。纯函数，直接测。
 @Suite("消息分组")
 struct MessageGroupingTests {
 

@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct ReDollarsApp: App {
 
-    /// ⚠️ WS、仓库与会话都挂在 App 级，**不随任何视图生命周期销毁**（`SPIKE.md` §3 坑 6）。
+    /// ⚠️ WS、仓库与会话都挂在 App 级，**不随任何视图生命周期销毁**。
     @State private var store: ChatStore
     @State private var session = BangumiSession()
     /// 后端鉴权（与 Bangumi cookie 会话相互独立，见 `RymkAuth` 文件注释）

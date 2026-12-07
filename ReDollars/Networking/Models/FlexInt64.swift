@@ -2,7 +2,7 @@ import Foundation
 
 /// 后端 BIGINT 字段在 JSON 里 string/number 混用，需要能同时吃下两种形态。
 ///
-/// Phase 0 实测（20 条样本，`SPIKE.md` §3）：
+/// Phase 0 实测（20 条样本）：
 /// - number：`id`、`db_id`、`uid`
 /// - string：`bangumi_id`、`timestamp`、`reply_to_id`
 ///

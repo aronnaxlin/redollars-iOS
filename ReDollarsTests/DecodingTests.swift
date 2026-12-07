@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ReDollars
 
-/// fixture 取自 Phase 0 真机实测抓到的真实帧（`SPIKE.md` §3）。
+/// fixture 取自 Phase 0 真机实测抓到的真实帧。
 private enum Fixtures {
 
     /// WS `new_messages` 帧 —— 注意数组挂在 `payload` 键下

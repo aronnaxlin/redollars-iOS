@@ -6,7 +6,7 @@ import WebKit
 
 /// 常驻的 Bangumi WebView 引擎：承载登录会话，并为 Phase 1 的发帖 JS 桥预留入口。
 ///
-/// 用 WKWebView 而非 iOS 26 的 `WebView`/`WebPage` 是**蓝图 §2 论证过的例外**：
+/// 用 WKWebView 而非 iOS 26 的 `WebView`/`WebPage` 是**有意的例外**：
 /// 需要 `httpCookieStore` 访问 + JS 桥 + `window.opener` shim，且要向下兼容 iOS 17。
 @MainActor
 @Observable
@@ -58,7 +58,7 @@ final class BangumiWebEngine: NSObject {
         //   -[__NSArrayM insertObject:atIndex:] object cannot be nil
         //   ← -[UIGestureRecognizer _delayTouchesForEvent:inPhase:]
         // 该规避在 iOS 26.3.1 模拟器与 iOS 27 真机上均验证有效。
-        // **这是对症规避，根因未查明**（`SPIKE.md` §5），改动前先读那一节。
+        // **这是对症规避，根因未查明**。
         webView.scrollView.delaysContentTouches = false
         webView.scrollView.canCancelContentTouches = true
 
@@ -229,7 +229,7 @@ final class BangumiWebEngine: NSObject {
     /// 从当前页面提取 `CHOBITS_UID`。
     ///
     /// ⚠️ 该全局变量**只在首页 `bgm.tv/` 有**；`/dollars` 是极简壳页面（整页仅 1 个
-    /// `<script>`），取不到（`SPIKE.md` §1 坑 2 —— 与蓝图原文所述相反）。
+    /// `<script>`），取不到。
     func extractChobitsUID() async -> String? {
         let js = """
         (function () {
