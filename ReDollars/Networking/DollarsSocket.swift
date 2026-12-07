@@ -19,6 +19,8 @@ actor DollarsSocket {
     private var uid: String?
     private var isStopping = false
 
+    private var lastInboundAt = ContinuousClock.now
+
     /// 开启 presence 分享后的资料（供 `join` 帧携带）。非 nil 即「已授权分享在线/打字状态」。
     /// 断线重连时据此重发 join —— 否则重连后打字状态又发不出去了。
     private var presenceProfile: (name: String?, avatar: String?)?
@@ -121,11 +123,16 @@ actor DollarsSocket {
             }
         }
 
+        lastInboundAt = .now
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: AppConfig.heartbeatInterval)
-                guard !Task.isCancelled else { break }
-                await self?.send(.ping)
+                guard !Task.isCancelled, let self else { break }
+                if await self.isLinkStale() {
+                    await self.handleStaleLink()
+                    break
+                }
+                await self.send(.ping)
             }
         }
 
@@ -163,7 +170,19 @@ actor DollarsSocket {
         }
     }
 
+    private func isLinkStale() -> Bool {
+        ContinuousClock.now - lastInboundAt > AppConfig.heartbeatInterval * 2 + .seconds(5)
+    }
+
+    private func handleStaleLink() {
+        guard !isStopping else { return }
+        logger.error("WS 看门狗：超过两个心跳周期无任何回帧，重连")
+        teardown()
+        scheduleReconnect()
+    }
+
     private func handle(_ text: String) {
+        lastInboundAt = .now
         do {
             let event = try WsEventDecoder.decode(text)
             if case .unhandled(let type, _) = event {
