@@ -23,9 +23,9 @@ final class BangumiWebEngine: NSObject {
     private(set) var currentURL: URL?
     private(set) var isLoading = false
 
-    /// 页面加载完成回调。用于登录流里探测「登录是否已完成」。
+    /// Everyone waiting for the current navigation to end, successfully or not.
     @ObservationIgnored
-    var onNavigationFinished: ((URL?) -> Void)?
+    private var navigationWaiters: [CheckedContinuation<URL?, Never>] = []
 
     /// 从登录态 bgm 页面收割到的 `data_ignore_users`（混合 uid 与 username 的字符串数组）。
     /// 对照 android 的 `onIgnoreList` —— Bangumi 把绝交名单渲染进登录页的这个全局变量。
@@ -35,6 +35,11 @@ final class BangumiWebEngine: NSObject {
     /// 发帖结果由 JS 桥异步送回，用 continuation 接住
     @ObservationIgnored
     private var postContinuation: CheckedContinuation<PostResult, Never>?
+    /// One post at a time: the JS bridge answers without saying which post it answers.
+    @ObservationIgnored
+    private var postTail: Task<PostResult, Never>?
+    @ObservationIgnored
+    private var postSerial = 0
 
     struct PostResult: Sendable {
         let ok: Bool
@@ -93,7 +98,20 @@ final class BangumiWebEngine: NSObject {
     /// 前置：WebView 必须停在 **bgm.tv 域**下（同源只看域，不看路径）。
     /// 调用方负责保证，见 `ensureOnBangumiOrigin()`。
     func postToDollars(_ message: String) async -> PostResult {
-        await withCheckedContinuation { continuation in
+        let previous = postTail
+        let post = Task { [weak self] () -> PostResult in
+            _ = await previous?.value
+            guard let self else { return PostResult(ok: false, httpStatus: -1, bodyHead: "引擎已释放") }
+            return await self.performPost(message)
+        }
+        postTail = post
+        return await post.value
+    }
+
+    private func performPost(_ message: String) async -> PostResult {
+        postSerial += 1
+        let serial = postSerial
+        return await withCheckedContinuation { continuation in
             postContinuation = continuation
 
             // 同源 fetch 的前置条件就是「WebView 停在 bgm.tv 域」，
@@ -113,7 +131,7 @@ final class BangumiWebEngine: NSObject {
             // 兜底超时：JS 桥若始终不回（页面不在 bgm.tv 域、脚本被拦等），避免永久挂起
             Task { [weak self] in
                 try? await Task.sleep(for: AppConfig.postBridgeTimeout)
-                guard let self, let pending = self.postContinuation else { return }
+                guard let self, self.postSerial == serial, let pending = self.postContinuation else { return }
                 self.postContinuation = nil
                 self.logger.error("JS 桥超时未回调")
                 pending.resume(returning: PostResult(ok: false, httpStatus: -1, bodyHead: "JS 桥超时"))
@@ -139,17 +157,16 @@ final class BangumiWebEngine: NSObject {
         }
     }
 
-    /// 等下一次导航结束（成功或失败都会唤醒 —— 见失败委托里也回调 `onNavigationFinished`）。
-    private func waitForNavigation() async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            var resumed = false
-            onNavigationFinished = { [weak self] _ in
-                guard !resumed else { return }
-                resumed = true
-                self?.onNavigationFinished = nil
-                cont.resume()
-            }
-        }
+    /// 等下一次导航结束（成功或失败都会唤醒）。
+    @discardableResult
+    func waitForNavigation() async -> URL? {
+        await withCheckedContinuation { navigationWaiters.append($0) }
+    }
+
+    private func finishNavigation(_ url: URL?) {
+        let waiters = navigationWaiters
+        navigationWaiters.removeAll()
+        waiters.forEach { $0.resume(returning: url) }
     }
 
     // MARK: - 导航
@@ -313,7 +330,7 @@ extension BangumiWebEngine: WKNavigationDelegate {
         isLoading = false
         currentURL = webView.url
         logger.debug("导航完成：\(webView.url?.absoluteString ?? "?", privacy: .public)")
-        onNavigationFinished?(webView.url)
+        finishNavigation(webView.url)
         harvestIgnoreListIfPossible(webView.url)
     }
 
@@ -359,7 +376,7 @@ extension BangumiWebEngine: WKNavigationDelegate {
         isLoading = false
         logger.error("导航失败：\(error.localizedDescription, privacy: .public)")
         // ⚠️ 失败也要唤醒等待者，否则 `ensureOnBangumiOrigin` 的 waiter 会永久挂起。
-        onNavigationFinished?(webView.url)
+        finishNavigation(webView.url)
     }
 
     func webView(
@@ -369,7 +386,7 @@ extension BangumiWebEngine: WKNavigationDelegate {
     ) {
         isLoading = false
         logger.error("导航失败(provisional)：\(error.localizedDescription, privacy: .public)")
-        onNavigationFinished?(webView.url)
+        finishNavigation(webView.url)
     }
 }
 

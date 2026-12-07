@@ -13,6 +13,8 @@ struct ReDollarsApp: App {
     /// 回到前台要重连 WS + 重拉最近窗口对账（后台错过的贴贴/编辑/撤回补不回来，见
     /// `ChatStore.handleForeground`）。
     @Environment(\.scenePhase) private var scenePhase
+    @State private var wasInBackground = false
+    @State private var authUpdate: Task<Void, Never>?
 
     private let container: ModelContainer?
 
@@ -23,6 +25,18 @@ struct ReDollarsApp: App {
         self.container = container
         let messageStore = container.map { MessageStore(modelContainer: $0) }
         _store = State(initialValue: ChatStore(store: messageStore))
+    }
+
+    /// Token changes apply in order, so a slow older check never writes its token over a newer one.
+    @MainActor
+    private func queueBackendAuth() async {
+        let previous = authUpdate
+        let update = Task { @MainActor in
+            await previous?.value
+            await applyBackendAuth()
+        }
+        authUpdate = update
+        await update.value
     }
 
     @MainActor
@@ -39,28 +53,31 @@ struct ReDollarsApp: App {
             ChatScreen(store: store, session: session, rymkAuth: rymkAuth)
                 .task {
                     store.attach(engine: session.engine)
+                    // 缓存先上屏，不等登录态与鉴权的网络请求。
+                    async let chat: Void = store.start()
                     await session.restore()
                     // uid 决定气泡左右对齐，也决定 WS 的 identify 能否匹配 pending_message
                     await store.applySignedInUID(session.state.uid)
                     // 启动时把 Keychain 里恢复出来的 JWT 交给 REST 层，
                     // 否则要等下一次重新授权才生效。
                     await rymkAuth.upgradeToBackendTokenIfNeeded()
-                    await applyBackendAuth()
-                    await store.start()
+                    await queueBackendAuth()
+                    await chat
                 }
                 .onChange(of: rymkAuth.token) { _, _ in
                     Task { await rymkAuth.upgradeToBackendTokenIfNeeded() }
                 }
                 .onChange(of: rymkAuth.backendBearer) { _, _ in
-                    Task { await applyBackendAuth() }
+                    Task { await queueBackendAuth() }
                 }
                 .onChange(of: session.state) { _, newValue in
                     Task { await store.applySignedInUID(newValue.uid) }
                 }
-                .onChange(of: scenePhase) { previous, phase in
-                    // 后台→前台才对账；启动首次进入（previous 非 .background）不重复劳动，
-                    // 交给 `.task` 里的 start() 正常首屏流程。
-                    guard phase == .active, previous == .background else { return }
+                .onChange(of: scenePhase) { _, phase in
+                    // iOS returns via .background → .inactive → .active; launch never sets the flag.
+                    if phase == .background { wasInBackground = true }
+                    guard phase == .active, wasInBackground else { return }
+                    wasInBackground = false
                     Task { await store.handleForeground() }
                 }
         }

@@ -44,6 +44,8 @@ struct RymkAuthSheet: View {
         }
         .onDisappear {
             engine.onAuthMessage = nil
+            // 下滑关掉也算放弃；留着在途 nonce 会让下次「授权」按钮无响应。
+            if auth.pendingNonce != nil { auth.reset() }
         }
     }
 }

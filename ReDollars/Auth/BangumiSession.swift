@@ -96,19 +96,9 @@ final class BangumiSession {
     /// 从**首页**提取 uid 并缓存。
     /// ⚠️ `/dollars` 取不到 —— 那是极简壳页面，全局变量不存在。
     private func refreshUIDFromHomepage() async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            var resumed = false
-            engine.onNavigationFinished = { [weak self] _ in
-                guard let self, !resumed else { return }
-                resumed = true
-                self.engine.onNavigationFinished = nil
-                Task { @MainActor in
-                    await self.captureUID()
-                    cont.resume()
-                }
-            }
-            engine.load(AppConfig.uidExtractionPath)
-        }
+        engine.load(AppConfig.uidExtractionPath)
+        await engine.waitForNavigation()
+        await captureUID()
     }
 
     private func captureUID() async {
