@@ -27,14 +27,17 @@ final class ChatStore {
     ///
     /// 顺带用 `auth/me` 回执验证 token 到底认不认 ——
     /// JWT 载荷里解不出 uid，光看本地那串字符证明不了鉴权成立。
-    func applyAuthToken(_ token: String?) async {
+    @discardableResult
+    func applyAuthToken(_ token: String?) async -> Bool? {
         await rest.setAuthToken(token)
-        guard token != nil else { return }
+        guard token != nil else { return nil }
         do {
             let ok = try await rest.isAuthenticated()
             logger.notice("后端鉴权校验：\(ok ? "通过" : "未通过（token 不被接受）", privacy: .public)")
+            return ok
         } catch {
             logger.error("后端鉴权校验请求失败：\(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 

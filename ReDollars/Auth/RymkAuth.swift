@@ -33,6 +33,12 @@ final class RymkAuth {
     private static let origin = "https://bgm.tv"
 
     private static let keychainAccount = "rymk_auth_jwt"
+    private static let backendTokenAccount = "rd_backend_token"
+
+    private(set) var backendToken: String?
+    private var isExchanging = false
+
+    var backendBearer: String? { backendToken ?? token }
 
     /// 当前有效的 JWT。启动时从 Keychain 恢复。
     private(set) var token: String?
@@ -48,9 +54,10 @@ final class RymkAuth {
     /// 用户要在里面完成 bgm.tv 登录与授权。
     private(set) var requestURL: URL?
 
-    var isAuthorized: Bool { token != nil }
+    var isAuthorized: Bool { token != nil || backendToken != nil }
 
     init() {
+        backendToken = KeychainStore.load(account: Self.backendTokenAccount)
         token = KeychainStore.load(account: Self.keychainAccount)
         if token != nil {
             logger.info("已从 Keychain 恢复 rymk-auth JWT")
@@ -104,6 +111,7 @@ final class RymkAuth {
 
         self.token = token
         KeychainStore.save(token, account: Self.keychainAccount)
+        clearBackendToken()
         pendingNonce = nil
         requestURL = nil
 
@@ -149,12 +157,67 @@ final class RymkAuth {
         requestURL = nil
     }
 
-    /// 退出登录时清除 JWT。
     func signOut() {
+        if let backendToken { Self.revoke(backendToken) }
         token = nil
         KeychainStore.delete(account: Self.keychainAccount)
+        clearBackendToken()
         reset()
         logger.info("rymk-auth JWT 已清除")
+    }
+
+    func upgradeToBackendTokenIfNeeded() async {
+        guard backendToken == nil, let jwt = token, !isExchanging else { return }
+        isExchanging = true
+        defer { isExchanging = false }
+        do {
+            guard let exchanged = try await Self.tokenLogin(jwt) else {
+                logger.notice("token-login 未通过（JWT 可能已过期），继续用 JWT")
+                return
+            }
+            guard token == jwt else { return }
+            backendToken = exchanged
+            KeychainStore.save(exchanged, account: Self.backendTokenAccount)
+            logger.notice("已换取长效后端 token")
+        } catch {
+            logger.error("token-login 请求失败：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func invalidateBackendToken() {
+        guard backendToken != nil else { return }
+        logger.notice("长效后端 token 已失效，丢弃")
+        clearBackendToken()
+    }
+
+    private func clearBackendToken() {
+        backendToken = nil
+        KeychainStore.delete(account: Self.backendTokenAccount)
+    }
+
+    private static func tokenLogin(_ jwt: String) async throws -> String? {
+        var req = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("auth/token-login"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["token": jwt])
+        req.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
+        return try parseTokenLogin(data)
+    }
+
+    nonisolated static func parseTokenLogin(_ data: Data) throws -> String? {
+        struct Envelope: Decodable { let status: Bool; let token: String? }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard envelope.status, let token = envelope.token, !token.isEmpty else { return nil }
+        return token
+    }
+
+    private static func revoke(_ token: String) {
+        var req = URLRequest(url: AppConfig.backendAPI.appendingPathComponent("auth/logout"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        Task.detached { _ = try? await URLSession.shared.data(for: req) }
     }
 
     // MARK: - URL 构造

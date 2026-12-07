@@ -24,6 +24,15 @@ struct ReDollarsApp: App {
         _store = State(initialValue: ChatStore(store: messageStore))
     }
 
+    @MainActor
+    private func applyBackendAuth() async {
+        let bearer = rymkAuth.backendBearer
+        let accepted = await store.applyAuthToken(bearer)
+        if accepted == false, bearer != nil, bearer == rymkAuth.backendToken {
+            rymkAuth.invalidateBackendToken()
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             ChatScreen(store: store, session: session, rymkAuth: rymkAuth)
@@ -34,11 +43,15 @@ struct ReDollarsApp: App {
                     await store.applySignedInUID(session.state.uid)
                     // 启动时把 Keychain 里恢复出来的 JWT 交给 REST 层，
                     // 否则要等下一次重新授权才生效。
-                    await store.applyAuthToken(rymkAuth.token)
+                    await rymkAuth.upgradeToBackendTokenIfNeeded()
+                    await applyBackendAuth()
                     await store.start()
                 }
-                .onChange(of: rymkAuth.token) { _, newValue in
-                    Task { await store.applyAuthToken(newValue) }
+                .onChange(of: rymkAuth.token) { _, _ in
+                    Task { await rymkAuth.upgradeToBackendTokenIfNeeded() }
+                }
+                .onChange(of: rymkAuth.backendBearer) { _, _ in
+                    Task { await applyBackendAuth() }
                 }
                 .onChange(of: session.state) { _, newValue in
                     Task { await store.applySignedInUID(newValue.uid) }
