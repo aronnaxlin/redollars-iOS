@@ -249,7 +249,7 @@ final class ChatMessageContentView: UIView {
             return view
 
         case .reactionChip(let element):
-            return ReactionChipView(element: element)
+            return ReactionChipView(element: element, callbacks: callbacks)
 
         case .failureRetry(_, let text), .failureDiscard(_, let text):
             let label = UILabel()
@@ -273,8 +273,7 @@ final class ChatMessageContentView: UIView {
             let frame = element.frame.insetBy(dx: -4, dy: -4)
             guard frame.contains(point) else { continue }
             switch element.kind {
-            case .reactionChip(let chip):
-                callbacks.onToggleReaction(chip.messageId, chip.emoji)
+            case .reactionChip:
                 return
             case .failureRetry(let tempID, _):
                 callbacks.onRetry(tempID)
@@ -727,65 +726,85 @@ private final class CodeCardView: UIView {
 
 // MARK: - 反应芯片
 
-private final class ReactionChipView: UIView {
+/// A system capsule button: tap toggles your reaction, long-press lists who reacted.
+private final class ReactionChipView: UIButton {
 
-    private var tasks: [Task<Void, Never>] = []
+    private var task: Task<Void, Never>?
 
-    init(element: ReactionChipElement) {
+    init(element: ReactionChipElement, callbacks: MessageCallbacks) {
         super.init(frame: .zero)
-        backgroundColor = element.isMine
-            ? UIColor.tintColor.withAlphaComponent(0.2)
-            : .secondarySystemFill
-        layer.cornerRadius = 12
-        layer.cornerCurve = .continuous
-        clipsToBounds = true
+        var config: UIButton.Configuration = element.isMine ? .tinted() : .gray()
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(
+            top: 0, leading: element.horizontalPadding, bottom: 0, trailing: element.horizontalPadding)
+        config.imagePadding = element.extraTitle.isEmpty ? 0 : element.spacing
+        config.titleLineBreakMode = .byClipping
+        var title = AttributedString(element.extraTitle)
+        title.font = element.font
+        config.attributedTitle = title
+        config.image = Self.badge(element, emoji: nil, avatars: [])
+        configuration = config
 
-        var x: CGFloat = 8
-        let midY: CGFloat = 13   // chipH 26 / 2
+        addAction(UIAction { _ in callbacks.onToggleReaction(element.messageId, element.emoji) },
+                  for: .primaryActionTriggered)
+        menu = UIMenu(title: "\(element.reactors.count) 人贴了", children: element.reactors.map { reactor in
+            UIAction(title: reactor.name, image: UIImage(systemName: "person.crop.circle")) { _ in
+                callbacks.onOpenProfile(reactor.uid)
+            }
+        })
+        accessibilityLabel = "表情 \(element.emoji)，\(element.reactors.count) 人"
+        if element.isMine { accessibilityTraits.insert(.selected) }
 
-        if let url = element.emojiURL {
-            let iv = UIImageView(frame: CGRect(x: x, y: midY - 9, width: 18, height: 18))
-            iv.contentMode = .scaleAspectFit
-            addSubview(iv)
-            tasks.append(Task { [weak iv] in
-                let image = await ImageLoader.shared.image(for: url)
-                guard !Task.isCancelled, let image else { return }
-                iv?.image = image
-            })
-            x += 18
-        } else {
-            let label = UILabel()
-            label.text = element.emoji
-            label.font = .preferredFont(forTextStyle: .caption1)
-            label.sizeToFit()
-            label.frame.origin = CGPoint(x: x, y: midY - label.frame.height / 2)
-            addSubview(label)
-            x += label.frame.width
-        }
-
-        for url in element.avatarURLs {
-            x += 4
-            let av = RemoteImageView(url: url, cornerRadius: 8, circular: false)
-            av.frame = CGRect(x: x, y: midY - 8, width: 16, height: 16)
-            av.layer.cornerRadius = 8
-            addSubview(av)
-            x += 16
-        }
-
-        if element.extraCount > 0 {
-            x += 4
-            let label = UILabel()
-            label.text = "\(element.extraCount)"
-            label.font = .preferredFont(forTextStyle: .caption2)
-            label.textColor = .secondaryLabel
-            label.sizeToFit()
-            label.frame.origin = CGPoint(x: x, y: midY - label.frame.height / 2)
-            addSubview(label)
+        task = Task { [weak self] in
+            async let emoji = Self.load(element.emojiURL)
+            var avatars: [UIImage?] = []
+            for url in element.avatarURLs { avatars.append(await Self.load(url)) }
+            let image = Self.badge(element, emoji: await emoji, avatars: avatars)
+            guard !Task.isCancelled else { return }
+            self?.configuration?.image = image
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("unavailable") }
 
-    deinit { tasks.forEach { $0.cancel() } }
+    deinit { task?.cancel() }
+
+    private static func load(_ url: URL?) async -> UIImage? {
+        guard let url, let image = await ImageLoader.shared.image(for: url) else { return nil }
+        return image.images?.first ?? image
+    }
+
+    private static func badge(_ element: ReactionChipElement, emoji: UIImage?, avatars: [UIImage?]) -> UIImage {
+        UIGraphicsImageRenderer(size: element.badgeSize).image { context in
+            let side = element.emojiSide
+            if element.emojiURL == nil {
+                let text = NSAttributedString(string: element.emoji, attributes: [.font: element.font])
+                let height = text.size().height
+                text.draw(at: CGPoint(x: 0, y: (side - height) / 2))
+            } else if let emoji {
+                let scale = min(side / max(emoji.size.width, 1), side / max(emoji.size.height, 1))
+                let size = CGSize(width: emoji.size.width * scale, height: emoji.size.height * scale)
+                emoji.draw(in: CGRect(origin: CGPoint(x: (side - size.width) / 2, y: (side - size.height) / 2),
+                                      size: size))
+            }
+            var cursor = element.emojiWidth
+            for index in element.avatarURLs.indices {
+                cursor += element.spacing
+                let rect = CGRect(x: cursor, y: (side - element.avatarSide) / 2,
+                                  width: element.avatarSide, height: element.avatarSide)
+                let circle = UIBezierPath(ovalIn: rect)
+                if index < avatars.count, let avatar = avatars[index] {
+                    context.cgContext.saveGState()
+                    circle.addClip()
+                    avatar.draw(in: rect)
+                    context.cgContext.restoreGState()
+                } else {
+                    UIColor.tertiarySystemFill.setFill()
+                    circle.fill()
+                }
+                cursor += element.avatarSide
+            }
+        }.withRenderingMode(.alwaysOriginal)
+    }
 }

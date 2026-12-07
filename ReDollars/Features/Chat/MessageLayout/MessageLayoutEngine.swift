@@ -81,13 +81,31 @@ struct CodeElement {
 }
 
 struct ReactionChipElement {
+    struct Reactor {
+        let uid: Int64
+        let name: String
+    }
+
     let messageId: Int64
     let emoji: String
     /// bgm 表情图 URL（nil = Unicode emoji 直接文字显示）。
     let emojiURL: URL?
+    let emojiWidth: CGFloat
     let avatarURLs: [URL?]
-    let extraCount: Int
+    /// Reactors beyond the avatars shown; empty when everyone has an avatar on the chip.
+    let extraTitle: String
+    let font: UIFont
+    let reactors: [Reactor]
     let isMine: Bool
+    let emojiSide: CGFloat
+    let avatarSide: CGFloat
+    let horizontalPadding: CGFloat
+    let spacing: CGFloat
+
+    /// The emoji and avatars drawn as one image, so the chip stays a single system button.
+    var badgeSize: CGSize {
+        CGSize(width: emojiWidth + CGFloat(avatarURLs.count) * (spacing + avatarSide), height: emojiSide)
+    }
 }
 
 // MARK: - 引擎输入
@@ -619,33 +637,28 @@ enum MessageLayoutEngine {
                 ? Smilies.urlFor(group.emoji) : nil
             let withAvatar = group.users.filter { $0.avatar != nil }.prefix(m.reactionMaxAvatars)
             let extra = group.users.count - withAvatar.count
+            let extraTitle = extra > 0 ? "\(extra)" : ""
+            let emojiWidth = emojiURL != nil ? m.reactionEmojiSide : TextMeasure.unboundedSize(
+                NSAttributedString(string: group.emoji, attributes: [.font: m.caption])).width.rounded(.up)
+            let extraWidth = extraTitle.isEmpty ? 0 : m.reactionInnerSpacing + TextMeasure.unboundedSize(
+                NSAttributedString(string: extraTitle, attributes: [.font: m.caption])).width.rounded(.up)
+            let width = m.reactionChipHPad * 2 + emojiWidth
+                + CGFloat(withAvatar.count) * (m.reactionInnerSpacing + m.reactionAvatarSide) + extraWidth
 
-            // 芯片宽：emoji + 头像串 + 计数（与 ChatReactionChipView 的内部排布同公式）。
-            var w = m.reactionChipHPad
-            if emojiURL != nil {
-                w += m.reactionEmojiSide
-            } else {
-                let t = NSAttributedString(string: group.emoji, attributes: [.font: m.caption])
-                w += TextMeasure.unboundedSize(t).width
-            }
-            w += CGFloat(withAvatar.count) * (m.reactionInnerSpacing + m.reactionAvatarSide)
-            if extra > 0 {
-                let t = NSAttributedString(string: "\(extra)", attributes: [.font: m.caption2])
-                w += m.reactionInnerSpacing + TextMeasure.unboundedSize(t).width
-            }
-            w += m.reactionChipHPad
-
-            if x > 0, x + w > maxWidth {   // 换行
+            if x > 0, x + width > maxWidth {   // 换行
                 y += chipH + m.reactionFlowSpacing
                 x = 0
             }
             elements.append(LayoutElement(
-                frame: CGRect(x: x, y: y, width: w, height: chipH),
+                frame: CGRect(x: x, y: y, width: width, height: chipH),
                 kind: .reactionChip(ReactionChipElement(
                     messageId: messageId, emoji: group.emoji, emojiURL: emojiURL,
-                    avatarURLs: withAvatar.map { AppConfig.avatarURL($0.avatar) },
-                    extraCount: extra, isMine: group.mine))))
-            x += w + m.reactionFlowSpacing
+                    emojiWidth: emojiWidth, avatarURLs: withAvatar.map { AppConfig.avatarURL($0.avatar) },
+                    extraTitle: extraTitle, font: m.caption,
+                    reactors: group.users.map { .init(uid: Int64($0.userId), name: $0.nickname) },
+                    isMine: group.mine, emojiSide: m.reactionEmojiSide, avatarSide: m.reactionAvatarSide,
+                    horizontalPadding: m.reactionChipHPad, spacing: m.reactionInnerSpacing))))
+            x += width + m.reactionFlowSpacing
             rowMaxW = max(rowMaxW, x - m.reactionFlowSpacing)
         }
         return Piece(size: CGSize(width: rowMaxW, height: y + chipH), elements: elements)

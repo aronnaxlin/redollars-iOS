@@ -74,9 +74,8 @@ struct LayoutMetrics {
 
     let reactionTopPad: CGFloat = 4
     let reactionFlowSpacing: CGFloat = 6
-    let reactionChipHPad: CGFloat = 8
+    let reactionChipHPad: CGFloat = 10
     let reactionChipVPad: CGFloat = 4
-    let reactionChipCorner: CGFloat = 12
     let reactionEmojiSide: CGFloat = 18
     let reactionAvatarSide: CGFloat = 16
     let reactionInnerSpacing: CGFloat = 4

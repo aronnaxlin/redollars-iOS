@@ -6,8 +6,7 @@ import SwiftUI
 /// - `.reactions`：TV / BGM / VS / 500。**Bangumi 反应只收 `bgm` 码**，大表情不可用。
 /// - `.composer`：上述 + Musume / Blake 大表情（分节、插入 `(musume_XX)`/`(blake_XX)`）。
 ///
-/// 风格按现行 iOS：胶囊 tab（表情图标 + 选中展开名字、tint 淡底），网格用
-/// `RemoteImage`（进程级缓存 + GIF 动图），不再有 iOS 11 味的蓝字 tab / AsyncImage。
+/// 分组切换用系统分段控件，网格用 `RemoteImage`（进程级缓存 + GIF 动图）。
 struct SmileyPicker: View {
 
     enum Mode {
@@ -86,45 +85,14 @@ struct SmileyPicker: View {
         }
     }
 
-    /// 胶囊 tab 行：图标恒显，选中展开组名 + tint 淡底。
     private var tabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-                    let selected = index == tabIndex
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { tabIndex = index }
-                    } label: {
-                        HStack(spacing: 4) {
-                            SmileyImage(code: group.iconCode)
-                                .frame(width: 22, height: 22)
-                            if selected {
-                                Text(group.name)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.tint)
-                                    .transition(.blurReplace)
-                                    .fixedSize()
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        // ⚠️ 背景只能是**纯填充**（材质/色），不能用 glassEffect ——
-                        // 一排多个 glassEffect 无 GlassEffectContainer 时会拦截点击，
-                        // 真机实测 tab 点不动。ultraThinMaterial 玻璃观感够、且对命中透明。
-                        .background {
-                            if selected {
-                                Capsule().fill(.tint.opacity(0.15))
-                            } else {
-                                Capsule().fill(.ultraThinMaterial)
-                            }
-                        }
-                        .contentShape(.capsule)
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
+        Picker("分组", selection: $tabIndex) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                Text(group.name).tag(index)
             }
-            .padding(.horizontal, 12)
         }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 12)
     }
 
     @ViewBuilder
@@ -163,7 +131,8 @@ struct SmileyPicker: View {
                         .frame(maxWidth: .infinity)
                         .contentShape(.rect)
                 }
-                .buttonStyle(PressableButtonStyle())
+                .buttonStyle(.borderless)
+                .accessibilityLabel(code)
             }
         }
     }
