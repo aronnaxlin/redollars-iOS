@@ -100,6 +100,13 @@ struct ListenPlaybackTests {
         #expect(abs(clock.position(of: playback, at: received) - 30) < 0.001)
         #expect(abs(clock.position(of: playback, at: received.addingTimeInterval(5)) - 35) < 0.001)
         #expect(clock.position(of: playback, at: received.addingTimeInterval(500)) == 100)
+        #expect(!clock.isOverdue(playback, by: 3, at: received.addingTimeInterval(72)))
+        #expect(clock.isOverdue(playback, by: 3, at: received.addingTimeInterval(73)))
+
+        let older = ListenPlayback(current: track, startedAtMs: 1_000_000, queue: [], serverNow: 1_020_000)
+        #expect(ListenRoom.isStale(older, after: playback))
+        #expect(!ListenRoom.isStale(playback, after: older))
+        #expect(!ListenRoom.isStale(older, after: nil))
         let idle = ListenPlayback(current: nil, startedAtMs: 1_000_000, queue: [], serverNow: 1_030_000)
         #expect(clock.position(of: idle, at: received) == 0)
     }

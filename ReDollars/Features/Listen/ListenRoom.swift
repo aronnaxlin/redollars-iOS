@@ -45,6 +45,7 @@ final class ListenRoom {
     // MARK: Snapshots
 
     func apply(_ incoming: ListenPlayback, receivedAt: Date = Date()) {
+        guard !Self.isStale(incoming, after: playback) else { return }
         let (merged, newClock) = Self.reconcile(
             incoming, previous: playback, previousClock: clock, receivedAt: receivedAt)
         let advanced = playback?.current?.id != merged.current?.id
@@ -82,6 +83,12 @@ final class ListenRoom {
         return (repaired, previousClock)
     }
 
+    /// A REST snapshot can land after a newer `listen_state` frame; replaying it would bring the old track back.
+    nonisolated static func isStale(_ incoming: ListenPlayback, after previous: ListenPlayback?) -> Bool {
+        guard let previous, incoming.serverNow > 0, previous.serverNow > 0 else { return false }
+        return incoming.serverNow < previous.serverNow
+    }
+
     func applyListeners(_ listeners: ListenListeners) {
         self.listeners = listeners
     }
@@ -90,6 +97,7 @@ final class ListenRoom {
         lastRefresh = Date()
         do {
             let response = try await client.state()
+            if let state = response.state, Self.isStale(state, after: playback) { return }
             if let state = response.state { apply(state) }
             if let listeners = response.listeners { self.listeners = listeners }
         } catch {
@@ -124,7 +132,7 @@ final class ListenRoom {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
                 guard let self else { return }
-                let overdue = self.current.flatMap(\.duration).map { self.position >= $0 + 3 } ?? false
+                let overdue = self.playback.map { self.clock.isOverdue($0, by: 3) } ?? false
                 if overdue, Date().timeIntervalSince(self.lastRefresh) > 10 { await self.refresh() }
             }
         }

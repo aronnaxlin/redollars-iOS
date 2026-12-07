@@ -185,8 +185,16 @@ struct ListenClock: Equatable, Sendable {
 
     func position(of playback: ListenPlayback, at now: Date = Date()) -> TimeInterval {
         guard playback.current != nil, playback.startedAtMs > 0 else { return 0 }
-        let elapsed = now.timeIntervalSince1970 + offset - TimeInterval(playback.startedAtMs) / 1000
-        return min(max(0, elapsed), playback.current?.duration ?? .infinity)
+        return min(max(0, elapsed(playback, at: now)), playback.current?.duration ?? .infinity)
+    }
+
+    func isOverdue(_ playback: ListenPlayback, by grace: TimeInterval, at now: Date = Date()) -> Bool {
+        guard let duration = playback.current?.duration, playback.startedAtMs > 0 else { return false }
+        return elapsed(playback, at: now) >= duration + grace
+    }
+
+    private func elapsed(_ playback: ListenPlayback, at now: Date) -> TimeInterval {
+        now.timeIntervalSince1970 + offset - TimeInterval(playback.startedAtMs) / 1000
     }
 }
 
