@@ -9,7 +9,7 @@ import UIKit
 @MainActor
 enum QuickEmoji {
 
-    /// 与 `MessageActionMenu` 的快捷反应集合保持一致。
+    /// 长按菜单顶部的快捷反应（对照 preact `CONTEXT_MENU_REACTIONS`）。
     static let codes = ["(bgm67)", "(bgm63)", "(bgm38)", "(bgm124)", "(bgm46)", "(bgm106)"]
 
     /// 解码后的动画 `UIImage` 缓存（仅主线程访问）。

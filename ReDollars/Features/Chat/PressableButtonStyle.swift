@@ -16,12 +16,3 @@ struct PressableButtonStyle: ButtonStyle {
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
     }
 }
-
-/// 整行高亮 + 轻缩放的按下态（用于长按菜单的操作行）。
-struct MenuRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? Color.primary.opacity(0.08) : .clear)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-    }
-}

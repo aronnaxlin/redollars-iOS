@@ -6,7 +6,7 @@ import SwiftUI
 /// + 签名 + 聊天活跃度 stats + 「在 Bangumi 查看」+「RD 屏蔽」。
 ///
 /// **形式是从底部滑上来、占屏幕下半的浮动玻璃面板**（不用 `.sheet`）：`.sheet` 的系统材质是
-/// 不透明挡板，拿不到聊天背景做 Liquid Glass 采样；这里照 `MessageActionMenu` 的路子，在 App
+/// 不透明挡板，拿不到聊天背景做 Liquid Glass 采样；所以在 App
 /// 自身窗口内铺一层暗色蒙层 + 底部玻璃面板，**是覆盖在原页面之上的新一层，不挤占原内容**。
 struct UserProfileCard: View {
 

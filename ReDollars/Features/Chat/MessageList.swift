@@ -40,7 +40,7 @@ struct MessageList: UIViewRepresentable {
     let scrollToLatestToken: Int
     /// 跳到某条消息（引用/搜索/通知/提及/最早未读）。token 变化即执行一次。
     let scrollRequest: MessageScrollRequest
-    let onMessageLongPress: (MessageGrouping.Item, CGRect) -> Void
+    let menuActions: MessageMenuActions
     let onSwipeReply: (MessageGrouping.Item) -> Void
     /// 悬浮输入栏 + 键盘占用的底部高度。
     let bottomInset: CGFloat
@@ -53,7 +53,6 @@ struct MessageList: UIViewRepresentable {
         Coordinator(
             onScroll: onScroll,
             onReachedOldest: onReachedOldest,
-            onMessageLongPress: onMessageLongPress,
             onSwipeReply: onSwipeReply
         )
     }
@@ -77,14 +76,11 @@ struct MessageList: UIViewRepresentable {
         tableView.delegate = context.coordinator
         tableView.register(ChatMessageCell.self, forCellReuseIdentifier: ChatMessageCell.reuseID)
 
-        let longPress = UILongPressGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleLongPress(_:))
-        )
-        longPress.minimumPressDuration = 0.4
-        tableView.addGestureRecognizer(longPress)
-
         let coordinator = context.coordinator
+        let longPress = UILongPressGestureRecognizer(
+            target: coordinator, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.35
+        tableView.addGestureRecognizer(longPress)
         let dataSource = UITableViewDiffableDataSource<Int, String>(tableView: tableView) { table, indexPath, id in
             let cell = table.dequeueReusableCell(withIdentifier: ChatMessageCell.reuseID, for: indexPath)
             if let cell = cell as? ChatMessageCell { coordinator.configure(cell, id: id, tableView: table) }
@@ -94,6 +90,7 @@ struct MessageList: UIViewRepresentable {
         context.coordinator.dataSource = dataSource
         context.coordinator.tableView = tableView
         context.coordinator.externalCallbacks = callbacks
+        context.coordinator.menuActions = menuActions
         context.coordinator.currentUID = currentUID
         context.coordinator.outboxStates = outboxStates
         tableView.barInset = topInset
@@ -108,6 +105,7 @@ struct MessageList: UIViewRepresentable {
         coordinator.onScroll = onScroll
         coordinator.onReachedOldest = onReachedOldest
         coordinator.externalCallbacks = callbacks
+        coordinator.menuActions = menuActions
         if coordinator.currentUID != currentUID {
             coordinator.currentUID = currentUID
             coordinator.relayoutAll()
@@ -160,10 +158,10 @@ struct MessageList: UIViewRepresentable {
         var lastScrollRequestToken = 0
         var lastItemsVersion = 0
         var externalCallbacks = MessageCallbacks()
+        var menuActions = MessageMenuActions()
         var currentUID: Int64?
         var outboxStates: [String: OutboxEntry.State] = [:]
 
-        let onMessageLongPress: (MessageGrouping.Item, CGRect) -> Void
         let onSwipeReply: (MessageGrouping.Item) -> Void
 
         /// 程序性设置 contentOffset 期间屏蔽 `scrollViewDidScroll` 回写。
@@ -210,16 +208,17 @@ struct MessageList: UIViewRepresentable {
 
         private nonisolated(unsafe) var imageSizeObserver: NSObjectProtocol?
         private nonisolated(unsafe) var textStyleObserver: NSObjectProtocol?
+        private nonisolated(unsafe) var keyboardObserver: NSObjectProtocol?
+        /// Top of the keyboard in screen coordinates; nil while it is hidden.
+        private var keyboardTop: CGFloat?
 
         init(
             onScroll: @escaping (CGFloat) -> Void,
             onReachedOldest: @escaping () -> Void,
-            onMessageLongPress: @escaping (MessageGrouping.Item, CGRect) -> Void,
             onSwipeReply: @escaping (MessageGrouping.Item) -> Void
         ) {
             self.onScroll = onScroll
             self.onReachedOldest = onReachedOldest
-            self.onMessageLongPress = onMessageLongPress
             self.onSwipeReply = onSwipeReply
             super.init()
 
@@ -231,6 +230,18 @@ struct MessageList: UIViewRepresentable {
                 MainActor.assumeIsolated { self?.noteMediaSizeLearned(key) }
             }
             // 动态字体变化 → 全部重排。
+            keyboardObserver = NotificationCenter.default.addObserver(
+                forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                MainActor.assumeIsolated {
+                    guard let self, let end else { return }
+                    let screen = self.tableView?.window?.screen.bounds.height ?? .greatestFiniteMagnitude
+                    self.keyboardTop = end.minY < screen - 1 ? end.minY : nil
+                }
+            }
+            // 首次长按别在动画开头同步解码表情动图。
+            Task { @MainActor in QuickEmoji.codes.forEach { _ = QuickEmoji.image(for: $0) } }
             textStyleObserver = NotificationCenter.default.addObserver(
                 forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
@@ -244,6 +255,7 @@ struct MessageList: UIViewRepresentable {
         deinit {
             if let imageSizeObserver { NotificationCenter.default.removeObserver(imageSizeObserver) }
             if let textStyleObserver { NotificationCenter.default.removeObserver(textStyleObserver) }
+            if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
         }
 
         // MARK: 布局获取（heightForRowAt 与 cell 配置共用同一份 → 测高==摆位）
@@ -657,22 +669,41 @@ struct MessageList: UIViewRepresentable {
             return config
         }
 
+        // MARK: 长按菜单
+
+        private var menuOverlay: MessageMenuOverlay?
+
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard gesture.state == .began,
-                  let tableView = gesture.view as? UITableView
-            else { return }
-
-            let location = gesture.location(in: tableView)
-            guard let indexPath = tableView.indexPathForRow(at: location),
-                  let item = dataSource?.itemIdentifier(for: indexPath)
-            else { return }
-
-            let cellRect = tableView.rectForRow(at: indexPath)
-            let windowRect = tableView.convert(cellRect, to: nil)
-
-            if let messageItem = lookup[item] {
-                onMessageLongPress(messageItem, windowRect)
+            guard let tableView, let window = tableView.window else { return }
+            switch gesture.state {
+            case .began:
+                presentMenu(at: gesture.location(in: tableView), in: tableView, window: window)
+            case .changed:
+                menuOverlay?.track(gesture.location(in: window))
+            case .ended:
+                menuOverlay?.release(at: gesture.location(in: window))
+            default:
+                break
             }
+        }
+
+        private func presentMenu(at point: CGPoint, in tableView: UITableView, window: UIWindow) {
+            guard menuOverlay == nil,
+                  let indexPath = tableView.indexPathForRow(at: point),
+                  let id = dataSource?.itemIdentifier(for: indexPath),
+                  let item = lookup[id], let message = item.message,
+                  let cell = tableView.cellForRow(at: indexPath) as? ChatMessageCell,
+                  let source = cell.liftSource(),
+                  source.frame.insetBy(dx: -12, dy: -12).contains(tableView.convert(point, to: nil))
+            else { return }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            let overlay = MessageMenuOverlay(
+                source: source, alignsTrailing: item.isOutgoing,
+                content: menuActions.content(for: message, currentUID: currentUID))
+            overlay.onClosed = { [weak self] in self?.menuOverlay = nil }
+            menuOverlay = overlay
+            let keyboard = keyboardTop.map { window.convert(CGPoint(x: 0, y: $0), from: nil).y }
+            overlay.present(in: window, pressedAt: tableView.convert(point, to: window), bottomLimit: keyboard)
         }
 
         // MARK: 滚动生命周期

@@ -53,6 +53,8 @@ final class ChatMessageCell: UITableViewCell {
         content.setHighlight(on, animated: animated)
     }
 
+    func liftSource() -> MessageLiftSource? { content.liftSource() }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         content.tearDown()
@@ -117,6 +119,19 @@ final class ChatMessageContentView: UIView {
             addSubview(view)
             elementViews.append(view)
         }
+    }
+
+    /// The bubble alone (or the media, for messages without one), for the long-press menu to lift.
+    func liftSource() -> MessageLiftSource? {
+        guard window != nil, highlightFrame.width > 1, highlightFrame.height > 1,
+              let snapshot = resizableSnapshotView(
+                from: highlightFrame, afterScreenUpdates: false, withCapInsets: .zero)
+        else { return nil }
+        let local = CGRect(origin: .zero, size: highlightFrame.size)
+        let shape = highlightBubble.map {
+            MessageBubbleShape(isOutgoing: $0.isOutgoing, hasTail: $0.hasTail).path(in: local).cgPath
+        } ?? UIBezierPath(roundedRect: local, cornerRadius: 14).cgPath
+        return MessageLiftSource(snapshot: snapshot, frame: convert(highlightFrame, to: nil), shape: shape)
     }
 
     // MARK: 落位高亮

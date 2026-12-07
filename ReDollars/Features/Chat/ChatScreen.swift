@@ -40,8 +40,6 @@ struct ChatScreen: View {
     @State private var editingTarget: MessageDTO?
     /// 「更多表情」选择器的目标消息。
     @State private var moreReactionsTarget: MessageDTO?
-    /// 长按弹出的消息菜单（Telegram 式覆盖层）。
-    @State private var menuState: MessageMenuState?
     /// 用户资料卡目标（点 @提及 / 点他人头像）。
     @State private var profileTarget: ProfileTarget?
     /// 大图 / 视频 全屏页（UIKit cell 点击上抛后由 SwiftUI present）。
@@ -151,38 +149,7 @@ struct ChatScreen: View {
                     .presentationDetents([.medium, .large])
                 }
         }
-        // Telegram 式长按菜单：在 App 自身窗口内的覆盖层（不再用独立 UIWindow，见 MessageActionMenu）。
-        // 挂在 NavigationStack 外层、`.ignoresSafeArea`，局部坐标 == 窗口坐标，可直接用上报的 anchorFrame。
-        .overlay {
-            if let state = menuState {
-                MessageActionMenu(
-                    message: state.message,
-                    anchorFrame: state.anchorFrame,
-                    canManageOwn: canManage(state.message),
-                    onReact: { emoji in
-                        Task { await store.toggleReaction(messageId: state.message.id.value, emoji: emoji) }
-                        menuState = nil
-                    },
-                    onReply: { startReply(to: state.message); menuState = nil },
-                    onCopy: {
-                        UIPasteboard.general.string = state.message.message
-                        menuState = nil
-                    },
-                    onEdit: { startEdit(state.message); menuState = nil },
-                    onDelete: {
-                        Task { await store.deleteMessage(id: state.message.id.value) }
-                        menuState = nil
-                    },
-                    onMoreReactions: {
-                        moreReactionsTarget = state.message
-                        menuState = nil
-                    },
-                    onDismiss: { menuState = nil }
-                )
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: menuState)
-        // 用户资料卡：同样是自身窗口内的浮动玻璃覆盖层。
+        // 用户资料卡：自身窗口内的浮动玻璃覆盖层。
         .overlay {
             if let target = profileTarget {
                 UserProfileCard(
@@ -420,9 +387,17 @@ struct ChatScreen: View {
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
             scrollRequest: scrollRequest,
-            onMessageLongPress: { item, frame in
-                menuState = MessageMenuState(message: item.message!, anchorFrame: frame)
-            },
+            menuActions: MessageMenuActions(
+                react: { message, emoji in
+                    Task { await store.toggleReaction(messageId: message.id.value, emoji: emoji) }
+                },
+                reply: { startReply(to: $0) },
+                copy: { UIPasteboard.general.string = $0.message },
+                edit: { startEdit($0) },
+                delete: { message in Task { await store.deleteMessage(id: message.id.value) } },
+                moreReactions: { moreReactionsTarget = $0 },
+                canManage: { canManage($0) }
+            ),
             onSwipeReply: { item in
                 if let message = item.message { startReply(to: message) }
             },
@@ -1108,10 +1083,4 @@ enum TimeSeparatorFormat {
             : date.formatted(.dateTime.year().month().day())
         return "\(day) \(time)"
     }
-}
-
-/// 长按菜单状态（触发 + 定位）。
-struct MessageMenuState: Equatable {
-    let message: MessageDTO
-    let anchorFrame: CGRect
 }
