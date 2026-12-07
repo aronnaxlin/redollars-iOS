@@ -14,12 +14,25 @@ settings:
     DEVELOPMENT_TEAM: VZ6Y74S52H          # 免费 Personal Team，7 天签名
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 
+packages:
+  MelismaKit:
+    url: https://github.com/kmgcc/melismakit-ios
+    revision: 045a0a264cb26c2301bb587044d47a17d1e39a98
+
 targets:
   ReDollars:
     type: application
     platform: iOS
     sources:
       - path: ReDollars
+        excludes: ['**/*.md']
+    dependencies:
+      - package: MelismaKit
+        products: [MelismaKit, MelismaKitSwiftUI]
+    info:
+      path: ReDollars/Info.plist
+      properties:
+        UIBackgroundModes: [audio]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: mk.ry.redollars

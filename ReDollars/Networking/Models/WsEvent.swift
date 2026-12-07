@@ -19,6 +19,8 @@ enum WsEvent: Sendable {
     case reactionAdd(messageId: Int64, reaction: Reaction)
     /// 消息被移除反应。`{type:"reaction_remove", payload:{message_id, user_id, emoji}}`。
     case reactionRemove(messageId: Int64, userId: Int64, emoji: String)
+    case listenState(ListenPlayback, ListenEvent?)
+    case listenListeners(ListenListeners)
     case pong
     /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
     case unhandled(type: String, raw: String)
@@ -120,6 +122,14 @@ enum WsEventDecoder {
                 emoji: frame.payload.emoji
             )
 
+        case "listen_state":
+            let frame = try decoder.decode(ListenStateFrame.self, from: data)
+            let state = try frame.state ?? frame.payload ?? decoder.decode(ListenPlayback.self, from: data)
+            return .listenState(state, frame.event)
+
+        case "listen_listeners":
+            return .listenListeners(try decoder.decode(ListenListeners.self, from: data))
+
         case "pong":
             return .pong
 
@@ -133,6 +143,12 @@ enum WsEventDecoder {
             return .unhandled(type: type, raw: text)
         }
     }
+}
+
+private struct ListenStateFrame: Decodable {
+    let state: ListenPlayback?
+    let payload: ListenPlayback?
+    let event: ListenEvent?
 }
 
 /// `reaction_add` 帧形状。
@@ -179,6 +195,8 @@ enum WsCommand: Sendable {
     case presence(open: Bool)
     case typingStart
     case typingStop
+    case listenJoin
+    case listenLeave
 
     var json: String {
         switch self {
@@ -199,6 +217,10 @@ enum WsCommand: Sendable {
             return #"{"type":"typing_start"}"#
         case .typingStop:
             return #"{"type":"typing_stop"}"#
+        case .listenJoin:
+            return #"{"type":"listen_join"}"#
+        case .listenLeave:
+            return #"{"type":"listen_leave"}"#
         }
     }
 

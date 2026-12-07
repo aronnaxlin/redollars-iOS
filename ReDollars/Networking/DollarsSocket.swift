@@ -24,6 +24,7 @@ actor DollarsSocket {
     /// 开启 presence 分享后的资料（供 `join` 帧携带）。非 nil 即「已授权分享在线/打字状态」。
     /// 断线重连时据此重发 join —— 否则重连后打字状态又发不出去了。
     private var presenceProfile: (name: String?, avatar: String?)?
+    private var isListenJoined = false
 
     /// 事件流。调用方持有一份，**App 生命周期内长驻消费**。
     nonisolated let events: AsyncStream<WsEvent>
@@ -88,6 +89,12 @@ actor DollarsSocket {
         presenceProfile = nil
     }
 
+    func setListenJoined(_ joined: Bool) async {
+        guard joined != isListenJoined else { return }
+        isListenJoined = joined
+        await send(joined ? .listenJoin : .listenLeave)
+    }
+
     // MARK: - 发送
 
     func send(_ command: WsCommand) async {
@@ -110,7 +117,7 @@ actor DollarsSocket {
         socket.resume()
         logger.info("WS 连接中")
 
-        Task { [uid, presenceProfile] in
+        Task { [uid, presenceProfile, isListenJoined] in
             if let uid {
                 await self.send(.identify(uid: uid))
                 // 已授权分享 presence → 重发 join，重连后打字/在线状态才继续可用。
@@ -121,6 +128,7 @@ actor DollarsSocket {
                 // 未登录也能读，identify 不带 uid
                 await self.sendRaw(#"{"type":"identify"}"#)
             }
+            if isListenJoined { await self.send(.listenJoin) }
         }
 
         lastInboundAt = .now

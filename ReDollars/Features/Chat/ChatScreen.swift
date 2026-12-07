@@ -33,6 +33,7 @@ struct ChatScreen: View {
     @State private var isShowingGallery = false
     @State private var isShowingNotifications = false
     @State private var isShowingSearch = false
+    @State private var isShowingListen = false
     /// 正在回复的目标消息（发送时前缀 `[quote=id][/quote]`）。
     @State private var replyTarget: MessageDTO?
     /// 正在编辑的目标消息（发送时走 `PUT /messages/{id}`）。
@@ -128,6 +129,7 @@ struct ChatScreen: View {
                 .sheet(isPresented: $isShowingGallery) {
                     GalleryView(store: store)
                 }
+                .fullScreenCover(isPresented: $isShowingListen) { ListenRoomView(room: store.listen) }
                 .sheet(isPresented: $isShowingNotifications, onDismiss: performPendingJump) {
                     NotificationsSheet(store: store) { messageId in
                         pendingSheetJumpID = messageId
@@ -385,15 +387,18 @@ struct ChatScreen: View {
                 Label("图片墙", systemImage: "photo.on.rectangle")
             }
 
-            // 账号与授权（登录 Bangumi / 授权 Re:Dollars）都收进「设置」里，含两者区别说明。
+            Button {
+                isShowingListen = true
+            } label: {
+                Label(store.listen.isListening ? "一起听（收听中）" : "一起听", systemImage: "headphones")
+            }
+
             Button {
                 isShowingSettings = true
             } label: {
                 Label("设置", systemImage: "gearshape")
             }
         } label: {
-            // ⚠️ 这里**不要**再加 floatingSurface —— 系统工具栏在 iOS 26 上
-            // 已经给 toolbar item 提供了玻璃背景，自己再叠一层会出现双层背景。
             Image(systemName: "ellipsis")
         }
     }

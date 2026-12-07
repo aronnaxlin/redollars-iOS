@@ -8,6 +8,7 @@ enum AppConfig {
 
     static let backendAPI = URL(string: "https://rd.ry.mk/api/v1")!
     static let websocket = URL(string: "wss://rd.ry.mk/ws")!
+    static let embedOrigin = URL(string: "https://rd.ry.mk/")!
 
     /// 登录与发帖统一用这个域。**发帖必须在此域内同源发出**，
     /// 原生 HTTP 栈携带 cookie 会被 Bangumi 静默忽略。

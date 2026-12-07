@@ -15,12 +15,14 @@ final class ChatStore {
     private let rest = RestClient()
     private let socket = DollarsSocket()
     private let repository: MessageRepository
+    let listen = ListenRoom()
 
     init(store: MessageStore?) {
         // ⚠️ **必须复用同一个 `rest` 实例**。早期这里另建了一个 `RestClient()`，
         // 于是 store 与 repository 各持一个客户端 —— 给其中一个设 Bearer token，
         // 另一个发出的请求依然是匿名的。
         self.repository = MessageRepository(rest: rest, store: store)
+        listen.setJoined = { [socket] joined in await socket.setListenJoined(joined) }
     }
 
     /// 把 rymk-auth 的 JWT 交给 REST 层。授权完成、或启动时从 Keychain 恢复后调用。
@@ -30,6 +32,7 @@ final class ChatStore {
     @discardableResult
     func applyAuthToken(_ token: String?) async -> Bool? {
         await rest.setAuthToken(token)
+        await listen.setToken(token)
         guard token != nil else { return nil }
         do {
             let ok = try await rest.isAuthenticated()
@@ -445,6 +448,7 @@ final class ChatStore {
     func handleForeground() async {
         guard hasLoadedInitial else { return }
         await socket.reconnect()
+        await listen.refresh()
         do {
             _ = try await repository.recoverGap()          // 补新消息（连续）
             messages = try await repository.refreshFromNetwork(limit: 40)   // 对账就地更新
@@ -540,12 +544,19 @@ final class ChatStore {
             applyReactionRemove(messageId: messageId, userId: userId, emoji: emoji)
             connectionState = .live
 
+        case .listenState(let playback, _):
+            listen.apply(playback)
+
+        case .listenListeners(let listeners):
+            listen.applyListeners(listeners)
+
         case .pong:
             connectionState = .live
 
         case .unhandled(let type, _):
             if type == "__reconnected" {
                 logger.info("重连完成，开始补洞")
+                await listen.refresh()
                 await recoverGap()
             }
         }
