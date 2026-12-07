@@ -508,7 +508,7 @@ final class ChatStore {
 
     // MARK: - WS 事件
 
-    private func apply(_ event: WsEvent) async {
+    func apply(_ event: WsEvent) async {
         switch event {
         case .newMessages(let incoming):
             merge(incoming)
@@ -597,43 +597,6 @@ final class ChatStore {
             self.updateUnreadCount()
             self.rebuildDisplayItems()
         }
-    }
-
-    /// 撤回：把本地对应消息就地改成「已撤回」（正文清空 + isDeleted），重建展示项。
-    /// 若该条不在已加载范围内则忽略；下次网络刷新会带回 `is_deleted=true` 自愈。
-    private func applyDeletion(_ id: Int64) {
-        guard let idx = messages.firstIndex(where: { $0.id.value == id }) else { return }
-        guard messages[idx].isDeleted != true else { return }
-        messages[idx] = messages[idx].markingDeleted()
-        rebuildDisplayItems()
-    }
-
-    /// 编辑：用后端下发的完整新消息替换本地同 id 那条（正文/`edited_at` 都更新），重建。
-    /// 不在已加载范围内则忽略。已发出的消息也会因此实时反映网页端/别处的编辑。
-    private func applyEdit(_ updated: MessageDTO) {
-        guard let idx = messages.firstIndex(where: { $0.id.value == updated.id.value }) else { return }
-        messages[idx] = updated
-        rebuildDisplayItems()
-    }
-
-    /// 添加反应：就地更新消息的 reactions 数组，重建展示项。
-    private func applyReactionAdd(messageId: Int64, reaction: Reaction) {
-        guard let idx = messages.firstIndex(where: { $0.id.value == messageId }) else { return }
-        var reactions = messages[idx].reactions ?? []
-        // 同用户同 emoji 已存在则忽略（后端已去重，这里兜底）
-        guard !reactions.contains(where: { $0.emoji == reaction.emoji && $0.userId == reaction.userId }) else { return }
-        reactions.append(reaction)
-        messages[idx] = messages[idx].withReactions(reactions)
-        rebuildDisplayItems()
-    }
-
-    /// 移除反应：就地删除对应 reaction，重建展示项。
-    private func applyReactionRemove(messageId: Int64, userId: Int64, emoji: String) {
-        guard let idx = messages.firstIndex(where: { $0.id.value == messageId }) else { return }
-        var reactions = messages[idx].reactions ?? []
-        reactions.removeAll { $0.emoji == emoji && $0.userId == Int(userId) }
-        messages[idx] = messages[idx].withReactions(reactions)
-        rebuildDisplayItems()
     }
 
     private func rebuildDisplayItems() {
@@ -1054,6 +1017,51 @@ final class ChatStore {
     private func entries(for set: Set<Int64>) -> [BlockEntry] {
         set.sorted().map { uid in
             BlockEntry(uid: uid, name: messages.last(where: { $0.uid.value == uid })?.nickname ?? "uid \(uid)")
+        }
+    }
+}
+
+// MARK: - In-place updates
+
+extension ChatStore {
+    private func applyDeletion(_ id: Int64) {
+        updateMessage(id) { $0.isDeleted == true ? nil : $0.markingDeleted() }
+    }
+
+    private func applyEdit(_ updated: MessageDTO) {
+        updateMessage(updated.id.value) { _ in updated }
+    }
+
+    private func applyReactionAdd(messageId: Int64, reaction: Reaction) {
+        updateMessage(messageId) { message in
+            var reactions = message.reactions ?? []
+            guard !reactions.contains(where: { $0.emoji == reaction.emoji && $0.userId == reaction.userId }) else {
+                return nil
+            }
+            reactions.append(reaction)
+            return message.withReactions(reactions)
+        }
+    }
+
+    private func applyReactionRemove(messageId: Int64, userId: Int64, emoji: String) {
+        updateMessage(messageId) { message in
+            var reactions = message.reactions ?? []
+            reactions.removeAll { $0.emoji == emoji && $0.userId == Int(userId) }
+            return message.withReactions(reactions)
+        }
+    }
+
+    /// The repository owns the message window and every new batch replaces `messages` with its copy,
+    /// so in-place changes must go through it or the next incoming message reverts them.
+    private func updateMessage(_ id: Int64, _ transform: (MessageDTO) -> MessageDTO?) {
+        guard let index = messages.firstIndex(where: { $0.id.value == id }),
+              let updated = transform(messages[index]) else { return }
+        messages[index] = updated
+        rebuildDisplayItems()
+        Task { [weak self] in
+            guard let self else { return }
+            self.messages = await self.repository.apply([updated])
+            self.rebuildDisplayItems()
         }
     }
 }
