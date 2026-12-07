@@ -474,7 +474,7 @@ private final class ContentImageView: UIView {
             if image.images != nil { self.imageView.startAnimating() }
             UIView.animate(withDuration: 0.22) { self.imageView.alpha = 1 }
             // 学到真实尺寸（EXIF 已应用）→ 未知尺寸的行定点重排（通知驱动）。
-            ImageNaturalSizeCache.record(image.size, for: element.urlString)
+            ImageNaturalSizeCache.record(image.naturalPixelSize, for: element.urlString)
         }
     }
 

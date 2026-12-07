@@ -17,6 +17,7 @@ struct ReDollarsApp: App {
     private let container: ModelContainer?
 
     init() {
+        URLCache.shared = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 300 * 1024 * 1024)
         // 缓存不可用时降级为纯网络模式，不阻断启动
         let container = try? ModelContainer(for: CachedMessage.self)
         self.container = container

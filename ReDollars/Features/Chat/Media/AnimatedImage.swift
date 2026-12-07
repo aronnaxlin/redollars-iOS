@@ -6,41 +6,71 @@ import UIKit
 /// 进程级图片加载 + 解码。**GIF / 动图 WebP 解成多帧动画 `UIImage`**。
 ///
 /// 不用 `AsyncImage`（请求绑视图实例，列表重建会取消请求，Phase 1 踩过）。
-/// 缓存的是**解码后的 `UIImage`**（动图带 `.images`），避免重复解帧。
 actor ImageLoader {
 
     static let shared = ImageLoader()
 
+    static let displayMaxPixel: CGFloat = 1280
+    static let originalMaxPixel: CGFloat = 4096
+
     private let logger = Logger(subsystem: "mk.ry.redollars", category: "media")
-    private var cache: [URL: UIImage] = [:]
+    private let cache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 160 * 1024 * 1024
+        return cache
+    }()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
-    private let capacity = 200
 
     /// 落盘后的预览文件缓存（QuickLook 只认文件 URL）。
     private var fileCache: [URL: URL] = [:]
 
     func image(for url: URL) async -> UIImage? {
-        if let cached = cache[url] { return cached }
-        if let running = inFlight[url] { return await running.value }
+        await load(url, maxPixel: Self.displayMaxPixel)
+    }
 
-        let task = Task<UIImage?, Never> { [logger] in
+    func originalImage(for url: URL) async -> UIImage? {
+        await load(url, maxPixel: Self.originalMaxPixel)
+    }
+
+    private func load(_ url: URL, maxPixel: CGFloat) async -> UIImage? {
+        let key = Self.cacheKey(url, maxPixel: maxPixel)
+        if let cached = cache.object(forKey: key) { return cached }
+        let flightKey = key as URL
+        if let running = inFlight[flightKey] { return await running.value }
+
+        let task = Task<UIImage?, Never>.detached(priority: .userInitiated) { [logger] in
             do {
                 let (data, _) = try await URLSession.shared.data(for: Self.mediaRequest(url))
-                return Self.decode(data)
+                return Self.decode(data, maxPixel: maxPixel)
             } catch {
-                logger.error("媒体下载失败 \(url.absoluteString, privacy: .public)：\(error.localizedDescription, privacy: .public)")
+                logger.error("""
+                    媒体下载失败 \(url.absoluteString, privacy: .public)：\
+                    \(error.localizedDescription, privacy: .public)
+                    """)
                 return nil
             }
         }
-        inFlight[url] = task
+        inFlight[flightKey] = task
         let result = await task.value
-        inFlight[url] = nil
+        inFlight[flightKey] = nil
 
         if let result {
-            if cache.count >= capacity { cache.removeAll(keepingCapacity: true) }
-            cache[url] = result
+            cache.setObject(result, forKey: key, cost: Self.byteCost(result))
         }
         return result
+    }
+
+    private static func cacheKey(_ url: URL, maxPixel: CGFloat) -> NSURL {
+        guard maxPixel != displayMaxPixel,
+              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url as NSURL }
+        comps.fragment = "rd-max-\(Int(maxPixel))"
+        return (comps.url ?? url) as NSURL
+    }
+
+    private static func byteCost(_ image: UIImage) -> Int {
+        let frames = max(image.images?.count ?? 1, 1)
+        let px = image.size.width * image.scale * image.size.height * image.scale
+        return Int(px) * 4 * frames
     }
 
     /// 下载原始数据落盘成本地文件，返回 URL —— 供 QuickLook 预览（保留 GIF 动画）。
@@ -89,26 +119,53 @@ actor ImageLoader {
         return "jpg"
     }
 
-    /// 多帧则合成动画 `UIImage`；单帧走普通解码。
-    /// ⚠️ 各帧时长不均时，`animatedImage(with:duration:)` 只能用**总时长均摊** ——
-    /// 速度大体正确，逐帧精确时序是后续事项。
-    nonisolated static func decode(_ data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return UIImage(data: data)
-        }
-        let count = CGImageSourceGetCount(source)
-        guard count > 1 else { return UIImage(data: data) }
+    nonisolated static func decode(_ data: Data, maxPixel: CGFloat = displayMaxPixel) -> UIImage? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions)
+        else { return UIImage(data: data) }
+        let natural = naturalSize(source)
+        let longest = max(natural?.width ?? 0, natural?.height ?? 0)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: longest > 0 ? min(longest, maxPixel) : maxPixel,
+        ]
 
-        var frames: [UIImage] = []
-        var duration: Double = 0
-        for index in 0..<count {
-            guard let cgImage = CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
-            frames.append(UIImage(cgImage: cgImage))
-            duration += frameDelay(source, index)
+        let count = CGImageSourceGetCount(source)
+        let result: UIImage?
+        if count > 1 {
+            var frames: [UIImage] = []
+            var duration: Double = 0
+            for index in 0..<count {
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+                else { continue }
+                frames.append(UIImage(cgImage: cg))
+                duration += frameDelay(source, index)
+            }
+            if frames.isEmpty {
+                result = UIImage(data: data)
+            } else {
+                if duration <= 0 { duration = Double(frames.count) * 0.1 }
+                result = UIImage.animatedImage(with: frames, duration: duration)
+            }
+        } else if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            result = UIImage(cgImage: cg)
+        } else {
+            result = UIImage(data: data)
         }
-        guard !frames.isEmpty else { return UIImage(data: data) }
-        if duration <= 0 { duration = Double(frames.count) * 0.1 }
-        return UIImage.animatedImage(with: frames, duration: duration)
+        if let result, let natural { result.naturalPixelSize = natural }
+        return result
+    }
+
+    private nonisolated static func naturalSize(_ source: CGImageSource) -> CGSize? {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = props[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0
+        else { return nil }
+        let orientation = props[kCGImagePropertyOrientation] as? UInt32 ?? 1
+        let rotated = (5...8).contains(orientation)
+        return rotated ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
     /// 读单帧延时（GIF 用 GIF 字典，动图 WebP 用 WebP 字典）。
@@ -199,6 +256,19 @@ struct RemoteImage: View {
             } else {
                 ProgressView()
             }
+        }
+    }
+}
+
+private nonisolated(unsafe) var naturalPixelSizeKey: UInt8 = 0
+
+extension UIImage {
+    /// Pre-downsampling pixel size; layout keys off this so it matches backend `image_meta`.
+    nonisolated var naturalPixelSize: CGSize {
+        get { (objc_getAssociatedObject(self, &naturalPixelSizeKey) as? NSValue)?.cgSizeValue ?? size }
+        set {
+            objc_setAssociatedObject(self, &naturalPixelSizeKey, NSValue(cgSize: newValue),
+                                     .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
     }
 }

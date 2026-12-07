@@ -113,7 +113,7 @@ final class TextKitView: UIView {
                     image = await ImageLoader.shared.image(for: url)
                     if let image {
                         // 学到真实宽高比 → 记缓存（宽高比不同的行会定点重排到正确宽度）。
-                        ImageNaturalSizeCache.record(image.size, for: path)
+                        ImageNaturalSizeCache.record(image.naturalPixelSize, for: path)
                     }
                 case .bmo(let code):
                     image = await BmoRenderer.shared.render(code)

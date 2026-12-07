@@ -209,7 +209,37 @@ extension Notification.Name {
 
 @MainActor
 enum ImageNaturalSizeCache {
-    static var sizes: [String: CGSize] = [:]
+    static var sizes: [String: CGSize] = Persisted.load()
+
+    @MainActor
+    private enum Persisted {
+        static let key = "imageNaturalSizes.v1"
+        static let limit = 4000
+        static var learned: [String: CGSize] = [:]
+        static var saveTask: Task<Void, Never>?
+
+        static func load() -> [String: CGSize] {
+            guard let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [Double]] else { return [:] }
+            var out: [String: CGSize] = [:]
+            for (key, dims) in raw where dims.count == 2 && dims[0] > 0 && dims[1] > 0 {
+                out[key] = CGSize(width: dims[0], height: dims[1])
+            }
+            learned = out
+            return out
+        }
+
+        static func remember(_ size: CGSize, for key: String) {
+            if learned.count >= limit, learned[key] == nil { learned.removeAll(keepingCapacity: true) }
+            learned[key] = size
+            saveTask?.cancel()
+            saveTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                let raw = learned.mapValues { [Double($0.width), Double($0.height)] }
+                UserDefaults.standard.set(raw, forKey: Self.key)
+            }
+        }
+    }
 
     /// 缓存键归一化：剥掉 query 串。
     /// ⚠️ 口径必须与后端一致：`messageService` 生成 `image_meta` 键时 `url.split('?')[0]`。
@@ -243,6 +273,7 @@ enum ImageNaturalSizeCache {
         let k = normalizedKey(url)
         if sizes[k] != size {
             sizes[k] = size
+            Persisted.remember(size, for: k)
             NotificationCenter.default.post(
                 name: .imageNaturalSizeDidChange, object: nil, userInfo: ["url": k])
         }
@@ -325,7 +356,7 @@ struct MessageImage: View {
         #endif
         RemoteImage(url: url, onLoad: { img in
             loaded = img
-            ImageNaturalSizeCache.record(img.size, for: image.url)   // 记住尺寸，后续复用不再重排
+            ImageNaturalSizeCache.record(img.naturalPixelSize, for: image.url)   // 记住尺寸，后续复用不再重排
         })
             .frame(width: displaySize.width, height: displaySize.height)
             .clipShape(.rect(cornerRadius: 14))

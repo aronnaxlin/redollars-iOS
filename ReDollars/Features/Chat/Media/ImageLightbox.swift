@@ -52,7 +52,16 @@ struct ImageContextMenu: ViewModifier {
             content
                 .onLongPressGesture(minimumDuration: 0.4) { showActions = true }
                 .confirmationDialog("", isPresented: $showActions) {
-                    Button("保存到相册") { ImageActions.saveImage(image) }
+                    Button("保存到相册") {
+                        Task {
+                            if let url = AppConfig.mediaURL(urlString),
+                               let file = await ImageLoader.shared.fileURL(for: url) {
+                                ImageActions.saveFile(file)
+                            } else {
+                                ImageActions.saveImage(image)
+                            }
+                        }
+                    }
                     Button("复制图片") { ImageActions.copyImage(image) }
                     Button("复制链接") { ImageActions.copyLink(urlString) }
                 }
@@ -71,6 +80,9 @@ struct ImageLightbox: View {
 
     let image: UIImage?
     let urlString: String
+
+    @State private var fullImage: UIImage?
+    private var shownImage: UIImage? { fullImage ?? image }
 
     @Environment(\.dismiss) private var dismiss
 
@@ -96,8 +108,8 @@ struct ImageLightbox: View {
             Color.black.opacity(closing ? 0 : 1 - dragProgress).ignoresSafeArea()
 
             Group {
-                if let image {
-                    AnimatedImageView(image: image, contentMode: .scaleAspectFit)
+                if let shownImage {
+                    AnimatedImageView(image: shownImage, contentMode: .scaleAspectFit)
                 } else {
                     ProgressView().tint(.white)
                 }
@@ -117,6 +129,11 @@ struct ImageLightbox: View {
         .overlay { controls }
         .overlay(alignment: .top) { toast }
         .statusBarHidden()
+        .task(id: urlString) {
+            guard let url = AppConfig.mediaURL(urlString),
+                  let original = await ImageLoader.shared.originalImage(for: url) else { return }
+            fullImage = original
+        }
     }
 
     // MARK: 控件
