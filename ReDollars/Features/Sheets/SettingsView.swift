@@ -11,11 +11,13 @@ struct SettingsView: View {
     @State private var showRymkAuth = false
     @State private var showAuthHelp = false
     @State private var selfProfile: UserProfile?
+    @AppStorage(ChatBackgroundMode.storageKey) private var backgroundMode = ChatBackgroundMode.defaultMode
 
     var body: some View {
         List {
             selfSection
             authSection
+            appearanceSection
             rdBlockSection
             siteBlockSection
             logoutSection
@@ -173,6 +175,16 @@ struct SettingsView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var appearanceSection: some View {
+        Section("外观") {
+            Picker("主题背景", selection: $backgroundMode) {
+                ForEach(ChatBackgroundMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+        }
     }
 
     private func helpBlock(icon: String, title: String, body: String) -> some View {

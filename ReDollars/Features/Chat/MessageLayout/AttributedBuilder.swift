@@ -29,22 +29,22 @@ enum AttributedBuilder {
     }
 
     /// 消息正文段落样式。
-    static func paragraphStyle(isOutgoing: Bool, metrics: LayoutMetrics, spoilerRevealed: Bool) -> Style {
+    static func paragraphStyle(metrics: LayoutMetrics, spoilerRevealed: Bool) -> Style {
         Style(
             font: metrics.body,
-            textColor: isOutgoing ? .white : .label,
-            linkColor: isOutgoing ? .white : .tintColor,
+            textColor: .label,
+            linkColor: .tintColor,
             metrics: metrics,
             spoilerRevealed: spoilerRevealed
         )
     }
 
     /// 引用块内段落样式（subheadline + secondary，对照 `QuoteBlock.inner`）。
-    static func quoteStyle(isOutgoing: Bool, metrics: LayoutMetrics) -> Style {
+    static func quoteStyle(metrics: LayoutMetrics) -> Style {
         Style(
             font: metrics.subheadline,
             textColor: .secondaryLabel,
-            linkColor: isOutgoing ? .white : .tintColor,
+            linkColor: .tintColor,
             metrics: metrics,
             spoilerRevealed: true
         )

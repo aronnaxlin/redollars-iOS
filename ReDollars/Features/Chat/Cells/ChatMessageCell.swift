@@ -361,8 +361,7 @@ private final class MessageHighlightView: UIView {
         } else {
             shape.path = UIBezierPath(roundedRect: bounds, cornerRadius: 14).cgPath
         }
-        let wash: UIColor = bubble?.isOutgoing == true ? .white : .tintColor
-        shape.fillColor = wash.withAlphaComponent(0.32).cgColor
+        shape.fillColor = tintColor.withAlphaComponent(0.32).cgColor
         CATransaction.commit()
     }
 
@@ -404,25 +403,22 @@ private final class BubbleBackgroundView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         shape.frame = bounds
-        shape.path = MessageBubbleShape(isOutgoing: isOutgoing, hasTail: hasTail)
-            .path(in: bounds).cgPath
-        shape.fillColor = fillColor.cgColor
+        let path = MessageBubbleShape(isOutgoing: isOutgoing, hasTail: hasTail).path(in: bounds).cgPath
+        shape.path = path
+        let fill = isOutgoing ? ChatBubblePalette.outgoing : ChatBubblePalette.incoming
+        shape.fillColor = fill.resolvedColor(with: traitCollection)
+            .withAlphaComponent(deleted ? 0.6 : 1).cgColor
+        shape.shadowPath = deleted ? nil : path
+        shape.shadowColor = ChatBubblePalette.shadow.cgColor
+        shape.shadowOpacity = deleted ? 0 : ChatBubblePalette.shadowOpacity
+        shape.shadowOffset = CGSize(width: 0, height: 1)
+        shape.shadowRadius = 1
         CATransaction.commit()
-    }
-
-    override func tintColorDidChange() {
-        super.tintColorDidChange()
-        setNeedsLayout()
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         setNeedsLayout()
-    }
-
-    private var fillColor: UIColor {
-        if deleted { return .quaternarySystemFill }
-        return isOutgoing ? tintColor : .tertiarySystemFill
     }
 }
 

@@ -72,6 +72,7 @@ struct ChatScreen: View {
         //（实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
         NavigationStack {
             ZStack(alignment: .bottom) {
+                ChatBackgroundView()
                 // 列表铺满全屏、内容延伸到悬浮输入栏后方（透过 Liquid Glass 可见，Telegram 式）。
                 // 忽略底部安全区与键盘 → 表不被推动；靠 `bottomInset` 把最新消息顶到输入栏之上。
                 messageList

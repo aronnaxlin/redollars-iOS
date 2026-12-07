@@ -17,7 +17,7 @@ struct MessageLayout {
     var spoilerRevealKey: String? = nil
 }
 
-/// 一个可渲染元素：frame（cell 内容坐标系，未旋转）+ 类型载荷。
+/// 一个可渲染元素：frame（cell 内容坐标系）+ 类型载荷。
 struct LayoutElement {
     var frame: CGRect
     let kind: Kind
@@ -329,14 +329,12 @@ enum MessageLayoutEngine {
         var innerPieces: [Piece] = []
         if hasReply, let reply = message.replyDetails {
             innerPieces.append(replyHeaderPiece(
-                reply, targetID: message.replyToID?.value, isOutgoing: isOut,
-                maxWidth: contentMaxW, metrics: m))
+                reply, targetID: message.replyToID?.value, maxWidth: contentMaxW, metrics: m))
         }
         var blockPieces: [Piece] = []
         for block in blocks {
             blockPieces.append(blockPiece(
-                block, isOutgoing: isOut, maxWidth: contentMaxW,
-                input: input, pending: &pending))
+                block, maxWidth: contentMaxW, input: input, pending: &pending))
         }
         // MessageContent 自身是一个整体（内部块按己方贴右/他方贴左对齐）。
         if !blockPieces.isEmpty {
@@ -387,14 +385,13 @@ enum MessageLayoutEngine {
     // MARK: 内容块
 
     private static func blockPiece(
-        _ block: BBBlock, isOutgoing: Bool, maxWidth: CGFloat,
+        _ block: BBBlock, maxWidth: CGFloat,
         input: MessageLayoutInput, pending: inout Set<String>
     ) -> Piece {
         let m = input.metrics
         switch block {
         case .paragraph(let nodes):
-            let style = AttributedBuilder.paragraphStyle(
-                isOutgoing: isOutgoing, metrics: m, spoilerRevealed: input.spoilerRevealed)
+            let style = AttributedBuilder.paragraphStyle(metrics: m, spoilerRevealed: input.spoilerRevealed)
             let attr = AttributedBuilder.build(nodes, style: style)
             let size = TextMeasure.size(attr, maxWidth: maxWidth)
             collectPendingSmilies(nodes, into: &pending)
@@ -471,19 +468,19 @@ enum MessageLayoutEngine {
                 kind: .code(CodeElement(attributed: attr, contentSize: contentSize)))])
 
         case .quote(_, let blocks):
-            return quotePiece(blocks, isOutgoing: isOutgoing, maxWidth: maxWidth, input: input, pending: &pending)
+            return quotePiece(blocks, maxWidth: maxWidth, input: input, pending: &pending)
         }
     }
 
     /// 引用块：竖条 + 内部段落（降级样式）。解析层已把引用内媒体降级成占位文字，
     /// 这里只需处理段落；其余块兜底转纯文本。
     private static func quotePiece(
-        _ blocks: [BBBlock], isOutgoing: Bool, maxWidth: CGFloat,
+        _ blocks: [BBBlock], maxWidth: CGFloat,
         input: MessageLayoutInput, pending: inout Set<String>
     ) -> Piece {
         let m = input.metrics
         let innerMaxW = maxWidth - m.quotePad * 2 - m.quoteBarWidth - m.quoteBarSpacing
-        let style = AttributedBuilder.quoteStyle(isOutgoing: isOutgoing, metrics: m)
+        let style = AttributedBuilder.quoteStyle(metrics: m)
 
         var texts: [TextBlockLayout] = []
         for block in blocks {
@@ -526,11 +523,11 @@ enum MessageLayoutEngine {
     // MARK: 回复预览
 
     private static func replyHeaderPiece(
-        _ reply: MessageDTO.ReplyDetails, targetID: Int64?, isOutgoing: Bool,
+        _ reply: MessageDTO.ReplyDetails, targetID: Int64?,
         maxWidth: CGFloat, metrics m: LayoutMetrics
     ) -> Piece {
-        let accent: UIColor = isOutgoing ? .white : .tintColor
-        let previewColor: UIColor = isOutgoing ? UIColor.white.withAlphaComponent(0.75) : .secondaryLabel
+        let accent: UIColor = .tintColor
+        let previewColor: UIColor = .secondaryLabel
 
         let cleaned = ReplyHeader.previewText(reply.content ?? "")
         let thumbURL: URL? = {
@@ -545,7 +542,7 @@ enum MessageLayoutEngine {
         let nickAttr = NSAttributedString(
             string: reply.nickname ?? "匿名",
             attributes: [.font: m.caption2Semibold,
-                         .foregroundColor: isOutgoing ? accent.withAlphaComponent(0.9) : accent])
+                         .foregroundColor: accent])
         let nickSize = TextMeasure.size(nickAttr, maxWidth: textMaxW)
 
         var previewLayout: TextBlockLayout?
@@ -564,7 +561,7 @@ enum MessageLayoutEngine {
         var x: CGFloat = 0
         var elements: [LayoutElement] = [
             LayoutElement(frame: CGRect(x: 0, y: 0, width: m.replyBarWidth, height: height),
-                          kind: .replyBar(color: isOutgoing ? accent.withAlphaComponent(0.85) : accent)),
+                          kind: .replyBar(color: accent)),
         ]
         x += m.replyBarWidth + m.replySpacing
         if let thumbURL {
