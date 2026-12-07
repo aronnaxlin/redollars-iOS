@@ -9,7 +9,7 @@ import SwiftUI
 ///     表现为「菜单能弹出、按下去没反应」。
 /// 放回自身窗口后，材质有内容可采样、按钮命中正常，两个问题一并消除。
 ///
-/// 坐标：`anchorFrame` 是气泡在**窗口坐标系**中的 frame（由 `InvertedMessageList` 上报）。
+/// 坐标：`anchorFrame` 是气泡在**窗口坐标系**中的 frame（由 `MessageList` 上报）。
 /// 本视图 `.ignoresSafeArea()` 铺满整窗，局部坐标即窗口坐标，可直接用于定位。
 struct MessageActionMenu: View {
 

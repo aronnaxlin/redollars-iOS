@@ -16,11 +16,11 @@ struct ChatScreen: View {
     let session: BangumiSession
     let rymkAuth: RymkAuth
 
-    @State private var draft = ""
+    @AppStorage("chat.composerDraft") private var draft = ""
     /// 每发送成功一次 +1。**只用来触发「回到最新」这一个动作** ——
     /// 用计数器而不是 Bool，是为了让连发两条也能各自触发一次 onChange。
     @State private var sendCount = 0
-    /// 每次 +1 命令倒置表回到最新（`setContentOffset(y:0)`）。
+    /// 每次 +1 命令列表回到最新。
     @State private var jumpToLatestToken = 0
     /// 跳到某条消息（引用 / 搜索 / 通知 / 提及 / 最早未读共用）。token 变化即执行一次。
     @State private var scrollRequest = MessageScrollRequest()
@@ -49,10 +49,12 @@ struct ChatScreen: View {
     @Environment(\.openURL) private var openURL
     /// 表情面板开关（状态在此层：列表下拖收起需要滚动回调参与，见 onScroll）。
     @State private var showSmilies = false
-    /// 上一帧距底距离，判「往底部方向拖」（变小 = 手指下拖 → 像键盘一样收表情面板）。
-    @State private var lastScrollDistance: CGFloat = 0
+    // Written every scroll frame; a plain @State value would re-render the whole screen per frame.
+    @State private var scrollTracker = ScrollTracker()
 
-    // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即倒置表的视觉底部内边距。
+    @State private var topBarInset: CGFloat = 0
+
+    // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即列表底部内边距。
     @State private var listBottomY: CGFloat = 0
     @State private var composerTopY: CGFloat = 0
     /// 最新消息要顶到输入栏之上的内边距（随输入栏高度/键盘实时变化）。
@@ -73,12 +75,18 @@ struct ChatScreen: View {
                 // 列表铺满全屏、内容延伸到悬浮输入栏后方（透过 Liquid Glass 可见，Telegram 式）。
                 // 忽略底部安全区与键盘 → 表不被推动；靠 `bottomInset` 把最新消息顶到输入栏之上。
                 messageList
-                    .ignoresSafeArea(.all, edges: .bottom)
+                    .ignoresSafeArea(.all, edges: .vertical)
                     // ⚠️ 真机实测：`.frame(in:.global).maxY` 只到**安全区下边界**（Home 指示条之上），
-                    // 而倒置表实际画到**真正的屏幕底**。差的正是 `safeAreaInsets.bottom`（Home 指示条高）。
+                    // 而列表实际画到**真正的屏幕底**。差的正是 `safeAreaInsets.bottom`（Home 指示条高）。
                     // 不补这段，最新消息会被顶少一截、落到输入栏后面（用户实测：冷启动跑到最底）。
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom }
                         action: { listBottomY = $0 }
+
+                jumpButtons
+                    .padding(.trailing, 14)
+                    .padding(.bottom, bottomInset + 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .ignoresSafeArea(.all, edges: .bottom)
 
                 // 悬浮输入栏。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
                 // 打字指示器不再占输入栏上方 —— 挪进了标题胶囊（见 titleCapsule）。
@@ -101,6 +109,8 @@ struct ChatScreen: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTopY = $0 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarInset = $0 }
+            .chatNavigationBarBackground()
             .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -184,6 +194,10 @@ struct ChatScreen: View {
                 )
             }
         }
+    }
+
+    private final class ScrollTracker {
+        var lastDistance: CGFloat = 0
     }
 
     /// 资料卡目标（点 @提及 / 点他人头像）。
@@ -386,9 +400,7 @@ struct ChatScreen: View {
     // MARK: - 列表
 
     private var messageList: some View {
-        // 倒置 UITableView（UIKit 精确布局版）—— 回底/跟随/翻页由它在 contentOffset 上精确处理，
-        // 行高由 MessageLayoutEngine 显示前算定（刚体滚动，见 InvertedMessageList 文件注释）。
-        InvertedMessageList(
+        MessageList(
             items: store.displayItems,
             itemsVersion: store.displayItemsVersion,
             outboxStates: store.outbox.mapValues(\.state),
@@ -396,10 +408,8 @@ struct ChatScreen: View {
             onScroll: { distance in
                 store.updateScrollOffset(max(0, distance))
                 // 面板开着时在列表上明显拖动（任意方向）→ 像键盘一样收起（对照 Telegram）。
-                // ⚠️ 倒置表连触摸方向语义都是反的（实测手指向下 = distance 增大 = 翻历史），
-                // 判方向不可靠也无必要 —— 双向都收。
-                if showSmilies, abs(distance - lastScrollDistance) > 8 { showSmilies = false }
-                lastScrollDistance = distance
+                if showSmilies, abs(distance - scrollTracker.lastDistance) > 8 { showSmilies = false }
+                scrollTracker.lastDistance = distance
             },
             onReachedOldest: { Task { await store.loadOlderIfNeeded() } },
             scrollToLatestToken: jumpToLatestToken,
@@ -411,6 +421,7 @@ struct ChatScreen: View {
                 if let message = item.message { startReply(to: message) }
             },
             bottomInset: bottomInset,
+            topInset: topBarInset,
             callbacks: messageCallbacks
         )
         // 大图 / 视频：cell 上抛，SwiftUI 负责 present（全屏页保持 SwiftUI）。
@@ -421,13 +432,7 @@ struct ChatScreen: View {
         .fullScreenCover(item: $videoItem) { item in
             WebVideoSheet(url: item.url).presentationBackground(.black)
         }
-        .overlay(alignment: .bottomTrailing) {
-            // 列表现在铺满全屏，回底/提及钮要抬到悬浮输入栏之上。
-            jumpButtons
-                .padding(.trailing, 14)
-                .padding(.bottom, bottomInset + 12)
-        }
-        // 自己发出消息后回到最新。贴底时倒置表已自动跟随；这里覆盖「翻着历史时发送」。
+        // 自己发出消息后回到最新。贴底时列表已自动跟随；这里覆盖「翻着历史时发送」。
         // ⚠️ 只认**发送完成**这个边沿，不认输入框内容变化 —— 翻历史时打字不该把人拽回底部。
         .onChange(of: sendCount) {
             store.markCaughtUp()
@@ -540,7 +545,7 @@ struct ChatScreen: View {
                 if let url = AppConfig.mediaURL(urlString) { videoItem = VideoItem(url: url) }
             },
             onOpenURL: { url in openURL(url) },
-            // onToggleSpoiler 由 InvertedMessageList 内部接管（列表状态）。
+            // onToggleSpoiler 由 MessageList 内部接管（列表状态）。
             onOpenProfile: { uid in openProfile(uid: uid) }
         )
     }

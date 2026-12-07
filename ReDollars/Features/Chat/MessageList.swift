@@ -1,21 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// 左滑回复的图标：`arrowshape.turn.up.left.fill` **预旋转 180°**。
-/// 倒置表整表旋转 π，swipe action 按钮也随之上下颠倒，预旋转正好抵消。
-private let swipeReplyIcon: UIImage? = {
-    let cfg = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
-    guard let symbol = UIImage(systemName: "arrowshape.turn.up.left.fill", withConfiguration: cfg)?
-        .withTintColor(.white, renderingMode: .alwaysOriginal) else { return nil }
-    let size = symbol.size
-    let image = UIGraphicsImageRenderer(size: size).image { ctx in
-        ctx.cgContext.translateBy(x: size.width / 2, y: size.height / 2)
-        ctx.cgContext.rotate(by: .pi)
-        ctx.cgContext.translateBy(x: -size.width / 2, y: -size.height / 2)
-        symbol.draw(in: CGRect(origin: .zero, size: size))
-    }
-    return image.withRenderingMode(.alwaysOriginal)
-}()
+private let swipeReplyIcon: UIImage? = UIImage(
+    systemName: "arrowshape.turn.up.left.fill",
+    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+)?.withTintColor(.white, renderingMode: .alwaysOriginal)
 
 /// 一次「跳到某条消息」的请求（回复引用 / 搜索 / 通知 / 提及 / 最早未读共用）。
 ///
@@ -32,28 +21,11 @@ struct MessageScrollRequest: Equatable {
     var highlight = true
 }
 
-/// 倒置消息列表（**UIKit 精确布局版**，CLAUDE.md 第 2/3 个获批 UIKit 例外）。
-///
-/// ## 为什么整行内容也 UIKit 化（第 3 个例外，用户拍板）
-/// SwiftUI 内容塞 UITableView 的行高只有两条路，都撞死：
-/// - 自测高（`UIHostingConfiguration` + automaticDimension，exyte 路线）：UITableView 滚动中
-///   反复重测 cell，SwiftUI 理想高每次有亚像素出入 → **每条消息在自己高度内乱跳**（实测
-///   contentSize 每帧 ±80 churn）；
-/// - 事先测好钉死：离屏 SwiftUI 测量与真机渲染是两套口径，带头像/引用/提及的行稳定少算
-///   ~33pt → **气泡截断**（实测）。
-/// 唯一彻底解 = Telegram 路线（refs/telegram-ios `asyncLayoutContent` 两段式）：
-/// **内容 UIKit 画、高度同一套代码手算**（`MessageLayoutEngine`）→ 测高==摆位、
-/// 行高显示前已定且固定 → 刚体滚动、不抖、不截断。
-///
-/// ## 表壳（沿用 exyte `UIList` 的成熟机制，别动）
-/// - 整表 `transform = rotate(π)`，cell 内容再转回 → 最新恒在 `contentOffset.y == restingOffsetY`；
-/// - 新消息插 row 0 / 翻页插高 index，都在视口外，永不推动视口；
-/// - `captureViewport/restoreViewport` = exyte `performInsertPreservingOffset`；
-/// - 滚动中推迟 apply；贴底判定 `offset <= restingOffsetY`（= `-adjustedContentInset.top`，
-///   悬浮输入栏的 `contentInset.top = bottomInset` 所致）。
-struct InvertedMessageList: UIViewRepresentable {
+/// Chronological UITableView (row 0 = oldest). Rows are drawn by UIKit with heights from
+/// `MessageLayoutEngine` before display, so inserting history above the viewport is compensated exactly.
+struct MessageList: UIViewRepresentable {
 
-    /// 正序（旧→新）。内部 `reversed()` 后 row 0 = 最新 = 视觉底部。
+    /// 正序（旧→新）。
     let items: [MessageGrouping.Item]
     /// `items` 的版本号（store 每次真正重建 +1）。O(1) 判「变没变」。
     let itemsVersion: Int
@@ -61,7 +33,7 @@ struct InvertedMessageList: UIViewRepresentable {
     let outboxStates: [String: OutboxEntry.State]
     /// 当前用户 uid（反应高亮）。
     let currentUID: Int64?
-    /// 每帧上报距底距离（贴底为 0）。
+    /// 每帧上报距底距离（贴底为 0，橡皮筋时为负）。
     let onScroll: (CGFloat) -> Void
     /// 滚到最旧端附近时向前翻页。
     let onReachedOldest: () -> Void
@@ -70,8 +42,10 @@ struct InvertedMessageList: UIViewRepresentable {
     let scrollRequest: MessageScrollRequest
     let onMessageLongPress: (MessageGrouping.Item, CGRect) -> Void
     let onSwipeReply: (MessageGrouping.Item) -> Void
-    /// 视觉底部内边距（悬浮输入栏 + 键盘），作用在旋转后的 `contentInset.top`。
+    /// 悬浮输入栏 + 键盘占用的底部高度。
     let bottomInset: CGFloat
+    /// 状态栏 + 导航栏高度。
+    var topInset: CGFloat = 0
     /// 内容交互回调（大图/视频/链接/回复跳转/反应/重试…；剧透揭开由内部接管）。
     let callbacks: MessageCallbacks
 
@@ -84,22 +58,22 @@ struct InvertedMessageList: UIViewRepresentable {
         )
     }
 
-    func makeUIView(context: Context) -> UITableView {
-        let tableView = UITableView(frame: .zero, style: .plain)
-        tableView.transform = CGAffineTransform(rotationAngle: .pi)
+    func makeUIView(context: Context) -> ChatListView {
+        let view = ChatListView()
+        let tableView = view.tableView
+        tableView.onSizeChange = { [weak coordinator = context.coordinator] table in
+            coordinator?.geometryDidChange(table)
+        }
         tableView.separatorStyle = .none
         tableView.backgroundColor = .clear
         tableView.showsVerticalScrollIndicator = false
         tableView.allowsSelection = false
         tableView.scrollsToTop = false
         tableView.keyboardDismissMode = .interactive
-        // 行高：`heightForRowAt` 返回 `MessageLayoutEngine` 的精确值（显示前已定、固定）。
-        // estimated 同样走精确布局（缓存后 O(1)）→ contentSize 从一开始就是准的，零校正。
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = UITableView.automaticDimension
         tableView.contentInsetAdjustmentBehavior = .never
         tableView.insetsContentViewsToSafeArea = false
-        tableView.contentInset = UIEdgeInsets(top: bottomInset, left: 0, bottom: 0, right: 0)
         tableView.delegate = context.coordinator
         tableView.register(ChatMessageCell.self, forCellReuseIdentifier: ChatMessageCell.reuseID)
 
@@ -110,11 +84,10 @@ struct InvertedMessageList: UIViewRepresentable {
         longPress.minimumPressDuration = 0.4
         tableView.addGestureRecognizer(longPress)
 
-        let dataSource = UITableViewDiffableDataSource<Int, String>(tableView: tableView) {
-            [coordinator = context.coordinator] table, indexPath, id in
-            let cell = table.dequeueReusableCell(
-                withIdentifier: ChatMessageCell.reuseID, for: indexPath) as! ChatMessageCell
-            coordinator.configure(cell, id: id, tableView: table)
+        let coordinator = context.coordinator
+        let dataSource = UITableViewDiffableDataSource<Int, String>(tableView: tableView) { table, indexPath, id in
+            let cell = table.dequeueReusableCell(withIdentifier: ChatMessageCell.reuseID, for: indexPath)
+            if let cell = cell as? ChatMessageCell { coordinator.configure(cell, id: id, tableView: table) }
             return cell
         }
         dataSource.defaultRowAnimation = .none
@@ -123,34 +96,32 @@ struct InvertedMessageList: UIViewRepresentable {
         context.coordinator.externalCallbacks = callbacks
         context.coordinator.currentUID = currentUID
         context.coordinator.outboxStates = outboxStates
+        tableView.barInset = topInset
+        tableView.composerInset = bottomInset
         context.coordinator.apply(items: items, to: tableView, forceBottom: true)
-        return tableView
+        return view
     }
 
-    func updateUIView(_ tableView: UITableView, context: Context) {
+    func updateUIView(_ view: ChatListView, context: Context) {
+        let tableView = view.tableView
         let coordinator = context.coordinator
         coordinator.onScroll = onScroll
         coordinator.onReachedOldest = onReachedOldest
         coordinator.externalCallbacks = callbacks
         coordinator.currentUID = currentUID
 
-        // 乐观状态变化（发送中→失败等）：失效相关行布局并重配。
         coordinator.updateOutboxStates(outboxStates, tableView: tableView)
 
-        // 底部内边距变化（输入栏长高/键盘升降）。
-        if abs(tableView.contentInset.top - bottomInset) > 0.5 {
-            let wasAtBottom = tableView.contentOffset.y <= coordinator.restingOffsetY(tableView) + 8
-            tableView.contentInset.top = bottomInset
-            tableView.verticalScrollIndicatorInsets.top = bottomInset
-            if wasAtBottom {
-                tableView.setContentOffset(CGPoint(x: 0, y: coordinator.restingOffsetY(tableView)), animated: false)
-            }
+        if abs(tableView.barInset - topInset) > 0.5 || abs(tableView.composerInset - bottomInset) > 0.5 {
+            tableView.barInset = topInset
+            tableView.composerInset = bottomInset
+            coordinator.geometryDidChange(tableView)
+            view.setNeedsLayout()
         }
 
         if itemsVersion != coordinator.lastItemsVersion {
             coordinator.lastItemsVersion = itemsVersion
-            // 跳转动画期间同样推迟套用 —— apply 会 restoreViewport，半路改 contentOffset 就是落点漂移。
-            if coordinator.isBusy {
+            if coordinator.isBusy, !coordinator.canApplyWhileScrolling(items, in: tableView) {
                 coordinator.pendingItems = items
             } else {
                 coordinator.pendingItems = nil
@@ -160,7 +131,7 @@ struct InvertedMessageList: UIViewRepresentable {
 
         if scrollToLatestToken != coordinator.lastScrollToLatestToken {
             coordinator.lastScrollToLatestToken = scrollToLatestToken
-            tableView.setContentOffset(CGPoint(x: 0, y: coordinator.restingOffsetY(tableView)), animated: true)
+            coordinator.scrollToLatest(in: tableView)
         }
         if scrollRequest.token != coordinator.lastScrollRequestToken {
             coordinator.lastScrollRequestToken = scrollRequest.token
@@ -193,7 +164,7 @@ struct InvertedMessageList: UIViewRepresentable {
         let onSwipeReply: (MessageGrouping.Item) -> Void
 
         /// 程序性设置 contentOffset 期间屏蔽 `scrollViewDidScroll` 回写。
-        private var isApplying = false
+        var isApplying = false
 
         // MARK: 跳转态
 
@@ -210,8 +181,11 @@ struct InvertedMessageList: UIViewRepresentable {
         private var highlightID: String?
         private var highlightTask: Task<Void, Never>?
 
-        /// 忙 = 用户在拖 或 跳转动画中。两者都不能被数据变更打断。
-        var isBusy: Bool { isScrolling || isJumping }
+        var isPinnedToBottom = true
+        var isAutoScrolling = false
+        var autoScrollTimeout: Task<Void, Never>?
+
+        var isBusy: Bool { isScrolling || isJumping || isAutoScrolling }
 
         // MARK: 布局缓存（刚体的物质基础）
 
@@ -328,49 +302,46 @@ struct InvertedMessageList: UIViewRepresentable {
         // MARK: 数据套用（沿用 exyte 偏移保持）
 
         private struct ViewportAnchor {
-            let resting: CGFloat
             let atBottom: Bool
             let anchorID: String?
             let anchorDelta: CGFloat
         }
 
-        func restingOffsetY(_ tableView: UITableView) -> CGFloat {
-            -tableView.adjustedContentInset.top
-        }
-
         private func captureViewport(_ tableView: UITableView, forceBottom: Bool) -> ViewportAnchor {
-            let resting = restingOffsetY(tableView)
-            let atBottom = forceBottom || tableView.contentOffset.y <= resting + 8
+            let atBottom = forceBottom || distanceFromBottom(tableView) <= 8
             var anchorID: String?
             var anchorDelta: CGFloat = 0
-            if !atBottom, let ip = tableView.indexPathsForVisibleRows?.min() {
-                anchorID = dataSource?.itemIdentifier(for: ip)
-                anchorDelta = tableView.rectForRow(at: ip).minY - tableView.contentOffset.y
+            if !atBottom, let indexPath = tableView.indexPathsForVisibleRows?.max() {
+                anchorID = dataSource?.itemIdentifier(for: indexPath)
+                anchorDelta = tableView.rectForRow(at: indexPath).minY - tableView.contentOffset.y
             }
-            return ViewportAnchor(resting: resting, atBottom: atBottom,
-                                  anchorID: anchorID, anchorDelta: anchorDelta)
+            return ViewportAnchor(atBottom: atBottom, anchorID: anchorID, anchorDelta: anchorDelta)
         }
 
-        private func restoreViewport(_ tableView: UITableView, _ v: ViewportAnchor) {
-            // 跳转动画期间偏移归跳转独占（收尾时会统一重排 + 校正落点）。
+        private func restoreViewport(_ tableView: UITableView, _ anchor: ViewportAnchor) {
             guard !isJumping else { return }
-            if v.atBottom {
-                tableView.setContentOffset(CGPoint(x: 0, y: v.resting), animated: false)
-            } else if let anchorID = v.anchorID, let ip = dataSource?.indexPath(for: anchorID) {
-                let y = tableView.rectForRow(at: ip).minY - v.anchorDelta
-                let maxY = max(v.resting, tableView.contentSize.height - tableView.bounds.height)
-                tableView.setContentOffset(CGPoint(x: 0, y: min(max(v.resting, y), maxY)), animated: false)
+            let target: CGFloat
+            if anchor.atBottom {
+                target = bottomOffsetY(tableView)
+            } else if let anchorID = anchor.anchorID, let indexPath = dataSource?.indexPath(for: anchorID) {
+                let raw = tableView.rectForRow(at: indexPath).minY - anchor.anchorDelta
+                target = isScrolling ? raw : clampOffsetY(raw, in: tableView)
+            } else {
+                return
             }
+            isPinnedToBottom = anchor.atBottom
+            guard abs(tableView.contentOffset.y - target) > 0.5 else { return }
+            // Plain assignment, not setContentOffset(_:animated:), so a running deceleration keeps its momentum.
+            tableView.contentOffset = CGPoint(x: tableView.contentOffset.x, y: target)
         }
 
         func apply(items: [MessageGrouping.Item], to tableView: UITableView, forceBottom: Bool) {
             guard let dataSource else { return }
 
-            let reversed = Array(items.reversed())
-            let newIDs = reversed.map(\.id)
+            let newIDs = items.map(\.id)
 
             let oldLookup = lookup
-            let changed: [String] = reversed.compactMap { item in
+            let changed: [String] = items.compactMap { item in
                 guard let old = oldLookup[item.id] else { return nil }
                 return old == item ? nil : item.id
             }
@@ -381,7 +352,7 @@ struct InvertedMessageList: UIViewRepresentable {
             let viewport = captureViewport(tableView, forceBottom: forceBottom)
 
             changed.forEach { layoutCache.removeValue(forKey: $0) }
-            lookup = Dictionary(reversed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             lastAppliedIDs = newIDs
 
             isApplying = true
@@ -399,6 +370,7 @@ struct InvertedMessageList: UIViewRepresentable {
                 tableView.beginUpdates()
                 tableView.endUpdates()
                 tableView.layoutIfNeeded()
+                updateInsets(tableView)
                 restoreViewport(tableView, viewport)
             }
             CATransaction.commit()
@@ -442,6 +414,7 @@ struct InvertedMessageList: UIViewRepresentable {
                     tableView.beginUpdates()
                     tableView.endUpdates()
                     tableView.layoutIfNeeded()
+                    self.updateInsets(tableView)
                     self.restoreViewport(tableView, viewport)
                 }
             } else {
@@ -452,6 +425,7 @@ struct InvertedMessageList: UIViewRepresentable {
                     tableView.beginUpdates()
                     tableView.endUpdates()
                     tableView.layoutIfNeeded()
+                    updateInsets(tableView)
                     restoreViewport(tableView, viewport)
                 }
                 CATransaction.commit()
@@ -490,6 +464,7 @@ struct InvertedMessageList: UIViewRepresentable {
             UIView.performWithoutAnimation {
                 dataSource.applySnapshotUsingReloadData(dataSource.snapshot())
                 tableView.layoutIfNeeded()
+                updateInsets(tableView)
                 restoreViewport(tableView, viewport)
             }
         }
@@ -567,7 +542,7 @@ struct InvertedMessageList: UIViewRepresentable {
         }
 
         /// 收尾：解抑制 → 把攒下的套用/重排一次性落地 → 按最终行高校正落点 → 高亮。
-        private func finishJump(in tableView: UITableView, correctOffset: Bool = true) {
+        func finishJump(in tableView: UITableView, correctOffset: Bool = true) {
             guard isJumping, let request = activeJump, let id = request.id else { return }
             isJumping = false
             activeJump = nil
@@ -590,43 +565,44 @@ struct InvertedMessageList: UIViewRepresentable {
             // 重排可能改过行高 → 按最终 rect 再钉一次（无动画，肉眼无感）。
             if correctOffset,
                let indexPath = dataSource?.indexPath(for: id),
-               let y = desiredOffsetY(for: indexPath, atTop: request.atTop, in: tableView),
-               abs(tableView.contentOffset.y - y) > 1 {
-                tableView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+               let target = desiredOffsetY(for: indexPath, atTop: request.atTop, in: tableView),
+               abs(tableView.contentOffset.y - target) > 1 {
+                tableView.setContentOffset(CGPoint(x: 0, y: target), animated: false)
             }
             tableView.layoutIfNeeded()   // 目标 cell 就位后才拿得到它来点亮
             if request.highlight { beginHighlight(id, in: tableView) }
         }
 
-        /// 目标行落到**视觉可用区**（导航栏与悬浮输入栏之间）的居中/置顶位置时的 contentOffset。
-        ///
-        /// 整表旋转 π：行的**视觉顶** = `H - (rect.maxY - offsetY)`，反解即得下式。
-        /// `contentInset.top` 是悬浮输入栏 → 落在**视觉底**；`safeAreaInsets.top` 是视觉顶的导航栏。
+        /// 目标行落到导航栏与悬浮输入栏之间的可用区时的 contentOffset（居中，或 `atTop` 置顶）。
         private func desiredOffsetY(
             for indexPath: IndexPath, atTop: Bool, in tableView: UITableView
         ) -> CGFloat? {
             let rect = tableView.rectForRow(at: indexPath)
             let height = tableView.bounds.height
             guard rect.height > 0, height > 0 else { return nil }
-
-            let visualTopInset = tableView.safeAreaInsets.top + 8
-            let visualBottomInset = tableView.adjustedContentInset.top
-            let usable = height - visualTopInset - visualBottomInset
-
-            // 比可用区还高的长消息：居中会把开头顶出屏幕 → 一律从头看起。
-            let visualTop = (atTop || rect.height >= usable)
-                ? visualTopInset
-                : visualTopInset + (usable - rect.height) / 2
-            return clampOffsetY(visualTop + rect.maxY - height, in: tableView)
+            let table = tableView as? ChatTableView
+            let top = (table?.barInset ?? 0) + 8
+            let usable = height - top - (table?.composerInset ?? 0)
+            let visualTop = (atTop || rect.height >= usable) ? top : top + (usable - rect.height) / 2
+            return clampOffsetY(rect.minY - visualTop, in: tableView)
         }
 
-        private func clampOffsetY(_ y: CGFloat, in tableView: UITableView) -> CGFloat {
-            let minY = restingOffsetY(tableView)
-            let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height)
-            return min(max(y, minY), maxY)
+        func clampOffsetY(_ offset: CGFloat, in tableView: UITableView) -> CGFloat {
+            min(max(offset, topOffsetY(tableView)), bottomOffsetY(tableView))
         }
 
-        // MARK: 落位高亮（引导视线）
+        func topOffsetY(_ tableView: UITableView) -> CGFloat {
+            -tableView.adjustedContentInset.top
+        }
+
+        func bottomOffsetY(_ tableView: UITableView) -> CGFloat {
+            max(topOffsetY(tableView),
+                tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height)
+        }
+
+        func distanceFromBottom(_ tableView: UITableView) -> CGFloat {
+            bottomOffsetY(tableView) - tableView.contentOffset.y
+        }
 
         private func beginHighlight(_ id: String, in tableView: UITableView) {
             highlightTask?.cancel()
@@ -652,11 +628,11 @@ struct InvertedMessageList: UIViewRepresentable {
             cell.setJumpHighlight(on, animated: animated)
         }
 
-        // MARK: 左滑回复（倒置表：物理左滑 = UIKit leading）
+        // MARK: 左滑回复
 
         func tableView(
             _ tableView: UITableView,
-            leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
         ) -> UISwipeActionsConfiguration? {
             guard let id = dataSource?.itemIdentifier(for: indexPath),
                   let item = lookup[id], item.message != nil, item.message?.isDeleted != true
@@ -697,6 +673,8 @@ struct InvertedMessageList: UIViewRepresentable {
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             isScrolling = true
+            isAutoScrolling = false
+            autoScrollTimeout?.cancel()
             // 用户上手 = 跳转作废：立刻收尾（不再校正落点，但仍点亮目标供其找回）。
             if isJumping, let tableView = scrollView as? UITableView {
                 finishJump(in: tableView, correctOffset: false)
@@ -715,13 +693,16 @@ struct InvertedMessageList: UIViewRepresentable {
             guard let tableView = scrollView as? UITableView else { return }
             if isJumping {
                 finishJump(in: tableView)   // 跳转收尾自带「落地攒下的变更」，不再走 endScrolling
+            } else if isAutoScrolling {
+                finishAutoScroll(in: tableView)
             } else {
                 endScrolling(tableView)
             }
         }
 
-        private func endScrolling(_ tableView: UITableView?) {
+        func endScrolling(_ tableView: UITableView?) {
             isScrolling = false
+            guard !isBusy else { return }
             if let tableView, let pending = pendingItems {
                 pendingItems = nil
                 apply(items: pending, to: tableView, forceBottom: false)
@@ -731,13 +712,12 @@ struct InvertedMessageList: UIViewRepresentable {
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isApplying, let tableView = scrollView as? UITableView else { return }
-            let resting = restingOffsetY(tableView)
-            // ⚠️ 传**原始**距底距离（贴底橡皮筋时为负，不 clamp）——上层靠「距离在变小」
-            // 判断用户往底部方向拖动（表情面板像键盘一样拖动收起）。store 侧阈值判断不受影响。
-            let distance = scrollView.contentOffset.y - resting
+            let distance = distanceFromBottom(tableView)
+            isPinnedToBottom = distance <= 8
             onScroll(distance)
-            let maxOffset = scrollView.contentSize.height - scrollView.bounds.height
-            if maxOffset > 0, scrollView.contentOffset.y >= maxOffset - 600 {
+            let top = topOffsetY(tableView)
+            let prefetch = max(1200, tableView.bounds.height * 2)
+            if bottomOffsetY(tableView) > top, scrollView.contentOffset.y <= top + prefetch {
                 onReachedOldest()
             }
         }

@@ -5,6 +5,55 @@ import UIKit
 import UniformTypeIdentifiers
 @testable import ReDollars
 
+@Suite("Viewport-safe apply")
+struct ViewportApplyTests {
+
+    private func item(_ id: Int64, text: String = "x") -> MessageGrouping.Item {
+        let message = MessageDTO(
+            id: FlexInt64(id), dbId: FlexInt64(id), uid: FlexInt64(1), message: text,
+            timestamp: FlexInt64(1_784_500_000 + id * 60, wasString: true),
+            bangumiId: nil, nickname: "u", avatar: nil, color: nil, isHTML: nil, kind: "text",
+            replyToID: nil, isDeleted: nil, editedAt: nil, originalContent: nil, replyDetails: nil,
+            reactions: nil, tempID: nil, imageMeta: nil)
+        return MessageGrouping.Item(id: String(id), kind: .message(message),
+                                    isGroupStart: true, isGroupEnd: true, isOutgoing: false)
+    }
+
+    private func applied(_ items: [MessageGrouping.Item]) -> ([String], [String: MessageGrouping.Item]) {
+        (items.map(\.id), Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) }))
+    }
+
+    @Test func olderPagePrependedIsSafe() {
+        let current = (10...20).map { item($0) }
+        let (ids, lookup) = applied(current)
+        let next = (1...9).map { item($0) } + current
+        #expect(MessageList.Coordinator.changesOnlyBeforeRow(5, appliedIDs: ids, applied: lookup, newItems: next))
+    }
+
+    @Test func newMessageAtBottomIsNotSafe() {
+        let current = (10...20).map { item($0) }
+        let (ids, lookup) = applied(current)
+        #expect(!MessageList.Coordinator.changesOnlyBeforeRow(5, appliedIDs: ids, applied: lookup,
+                                                              newItems: current + [item(21)]))
+    }
+
+    @Test func editInsideViewportIsNotSafe() {
+        let current = (10...20).map { item($0) }
+        let (ids, lookup) = applied(current)
+        var next = current
+        next[next.count - 3] = item(18, text: "edited")
+        #expect(!MessageList.Coordinator.changesOnlyBeforeRow(5, appliedIDs: ids, applied: lookup, newItems: next))
+    }
+
+    @Test func editAboveViewportIsSafe() {
+        let current = (10...20).map { item($0) }
+        let (ids, lookup) = applied(current)
+        var next = current
+        next[0] = item(10, text: "edited")
+        #expect(MessageList.Coordinator.changesOnlyBeforeRow(5, appliedIDs: ids, applied: lookup, newItems: next))
+    }
+}
+
 @Suite("Image decoding")
 struct ImageDecodeTests {
 

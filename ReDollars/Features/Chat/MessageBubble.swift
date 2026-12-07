@@ -20,7 +20,7 @@ struct MessageBubble: View {
     var onToggleReaction: ((Int64, String) -> Void)?
     /// 当前登录用户 UID（用于反应高亮）。
     var currentUID: Int64?
-    /// 长按气泡，上报消息项和气泡在窗口中的 frame（由 InvertedMessageList 统一触发）。
+    /// 长按气泡，上报消息项和气泡在窗口中的 frame（由 MessageList 统一触发）。
     var onLongPress: ((MessageGrouping.Item, CGRect) -> Void)?
 
     /// 快捷反应（对照 preact `CONTEXT_MENU_REACTIONS`）
@@ -100,7 +100,7 @@ struct MessageBubble: View {
         .padding(.horizontal, 12)
         // 组间留白明显大于组内；组内也不要贴死，留一点呼吸感
         .padding(.top, item.isGroupStart ? 8 : 3)
-        // 长按 + 左滑回复手势都由 InvertedMessageList 的 UIKit 识别器统一处理，
+        // 长按 + 左滑回复手势都由 MessageList 的 UIKit 识别器统一处理，
         // ⚠️ **这里不挂任何 SwiftUI 手势** —— 每个 cell 一个 DragGesture 会与列表的 pan
         // 竞争仲裁，滚动起手一顿一顿的（用户实测「进 Phase3 后上下滑不跟手」的根因）。
     }

@@ -77,7 +77,7 @@ final class ChatStore {
     /// 导致 `AsyncImage` 被反复重建、正在进行的图片请求被取消（NSURLError -999），
     /// 头像永远加载不出来。只在 messages 真正变化时重算。
     private(set) var displayItems: [MessageGrouping.Item] = []
-    /// 每次 `displayItems` 真正重建就 +1。给倒置表一个 **O(1) 的「变没变」判据** ——
+    /// 每次 `displayItems` 真正重建就 +1。给列表一个 **O(1) 的「变没变」判据** ——
     /// 滚动中列表会因在线人数/按钮态频繁重渲染，据此可跳过 `apply` 的整段 O(n) 比对，免得白干拖累滚动。
     private(set) var displayItemsVersion = 0
 
@@ -203,8 +203,7 @@ final class ChatStore {
     /// 对照 preact：`isAtBottom` 用 SCROLL_BOTTOM_THRESHOLD=50，按钮用 NEAR_BOTTOM_THRESHOLD=150。
     private(set) var showScrollButton = false
 
-    /// 滚动测量的统一入口。倒置表把「距底距离」直接给成 `contentOffset.y`：
-    /// 贴底（最新消息）为 0，越大越往上翻（见 InvertedMessageList）。
+    /// 滚动测量的统一入口：距底距离，贴底为 0，越大越往上翻。
     /// 一处收敛「贴底」（20pt）与「按钮显隐」（带迟滞的 120/60pt，消临界抖动）两个派生状态。
     func updateScrollOffset(_ offset: CGFloat) {
         let atBottom = offset <= 20
@@ -809,7 +808,7 @@ final class ChatStore {
 
     /// 确保某条消息已加载（搜索/通知跳转用）。
     /// 已在当前窗口内则直接返回；否则拉 `GET /messages/context/{id}` 合并进列表，
-    /// 让倒置表能 `scrollToRow` 到它。返回是否可跳转。
+    /// 让列表能跳到它。返回是否可跳转。
     func loadContextIfNeeded(messageId: Int64) async -> Bool {
         if messages.contains(where: { $0.id.value == messageId }) { return true }
         do {

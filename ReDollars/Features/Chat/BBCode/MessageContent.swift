@@ -203,7 +203,7 @@ private func imgDebugTrace(key: String, sig: String) {
 
 extension Notification.Name {
     /// 某图片首次学到真实自然尺寸（`ImageNaturalSizeCache` 插入新键）。
-    /// userInfo["url"] = 归一键（去 query）。InvertedMessageList 监听它重查受影响行的钉死行高。
+    /// userInfo["url"] = 归一键（去 query）。MessageList 监听它重查受影响行的钉死行高。
     static let imageNaturalSizeDidChange = Notification.Name("imageNaturalSizeDidChange")
 }
 
@@ -267,7 +267,7 @@ enum ImageNaturalSizeCache {
     /// 记录真实尺寸（解码兜底 / 本地上传时预热）。
     /// ⚠️ **总是覆盖**：解码尺寸（EXIF 方向已应用）才是显示事实 —— 后端 image_meta 探针读的是
     /// 原始像素，竖拍图带旋转标记时两边宽高互换（实测 -136pt 错位）。覆盖后测量与渲染同口径。
-    /// 新键插入或尺寸变化时发通知：按旧值钉过行高的行需要重查（InvertedMessageList 监听）。
+    /// 新键插入或尺寸变化时发通知：按旧值钉过行高的行需要重查（MessageList 监听）。
     static func record(_ size: CGSize, for url: String) {
         guard size.width > 0, size.height > 0 else { return }
         let k = normalizedKey(url)
@@ -348,7 +348,7 @@ struct MessageImage: View {
         let url = AppConfig.mediaURL(image.url)
         #if DEBUG
         // 诊断：跟踪 displaySize/naturalSize 的来源与变化（占位→缓存→解码），
-        // 与 InvertedMessageList 的离屏测量值对账。同一 key 只在签名变化时打一行。
+        // 与 MessageList 的离屏测量值对账。同一 key 只在签名变化时打一行。
         let src = loaded != nil ? "loaded" : (ImageNaturalSizeCache.size(for: image.url) != nil ? "cache" : "placeholder")
         let nat = naturalSize ?? .zero
         let sig = "\(src) disp=\(displaySize.width)x\(displaySize.height) nat=\(nat.width)x\(nat.height)"

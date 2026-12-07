@@ -34,13 +34,7 @@ enum ImageActions {
     }
 }
 
-/// 长按图片弹出的动作菜单（消息缩略图上的快捷入口）。
-///
-/// ⚠️ **不能用锚定源视图的弹层**（`.contextMenu` / `Menu`）：本 App 消息列表是倒置 `UITableView`
-///（整表 180° + 每行反转），这类弹层长按时要把源视图「抬起」并按其坐标定位 —— 倒置表的变换
-/// 让它算到**左上角**、图也被抬走消失（contextMenu 还会额外倒转预览）。二者都试过、都坏。
-/// **只有从底部弹的、不锚定源的弹层可靠** → 用系统 `confirmationDialog`（iOS 26 操作表样式），
-/// 与设备圆角天然连续、无需自定义。遮盖/未加载（image==nil）时不挂 —— 隐藏的图不该被长按取出。
+/// 长按图片弹出的动作菜单（系统操作表）。遮盖/未加载（image==nil）时不挂 —— 隐藏的图不该被长按取出。
 struct ImageContextMenu: ViewModifier {
 
     let image: UIImage?

@@ -8,7 +8,7 @@ import UIKit
 ///
 /// 行内表情（`SmileyAttachment`）在这里异步加载：**只换图、不改 bounds** →
 /// 行高恒定；宽高比首次学到经 `ImageNaturalSizeCache.record` 发通知，
-/// 由列表对该行定点重排（见 InvertedMessageList）。
+/// 由列表对该行定点重排（见 MessageList）。
 final class TextKitView: UIView {
 
     private let storage = NSTextStorage()

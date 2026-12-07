@@ -7,7 +7,7 @@ import UIKit
 /// 布局引擎里散落魔数。
 ///
 /// 字体取 `preferredFont` 的**当前**度量 —— 动态字体变化时上层清空布局缓存
-/// 重建 `LayoutMetrics`（见 InvertedMessageList 的 trait 监听）。
+/// 重建 `LayoutMetrics`（见 MessageList 的 trait 监听）。
 struct LayoutMetrics {
 
     // MARK: 行级

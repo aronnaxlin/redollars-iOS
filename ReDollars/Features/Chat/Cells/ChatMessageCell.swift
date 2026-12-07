@@ -19,7 +19,6 @@ struct MessageCallbacks {
 }
 
 /// UIKit 消息 cell：内容视图按 `MessageLayout` **frame 摆放**（无 Auto Layout、无自测高）。
-/// 整表旋转 π，这里把内容视图转回来（替代原 SwiftUI 行的 `.rotationEffect(180°)`）。
 final class ChatMessageCell: UITableViewCell {
 
     static let reuseID = "ChatMessageCell"
@@ -31,7 +30,6 @@ final class ChatMessageCell: UITableViewCell {
         backgroundColor = .clear
         selectionStyle = .none
         contentView.addSubview(content)
-        content.transform = CGAffineTransform(rotationAngle: .pi)
         contentView.preservesSuperviewLayoutMargins = false
         contentView.layoutMargins = .zero
         preservesSuperviewLayoutMargins = false
@@ -43,16 +41,14 @@ final class ChatMessageCell: UITableViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // transform 下不要碰 frame：改 bounds/center。
-        content.bounds = contentView.bounds
-        content.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        content.frame = contentView.bounds
     }
 
     func configure(layout: MessageLayout, callbacks: MessageCallbacks) {
         content.apply(layout: layout, callbacks: callbacks)
     }
 
-    /// 跳转落位后的高亮（引用/搜索/通知/提及）。由列表按行 id 驱动，见 `InvertedMessageList`。
+    /// 跳转落位后的高亮（引用/搜索/通知/提及）。由列表按行 id 驱动，见 `MessageList`。
     func setJumpHighlight(_ on: Bool, animated: Bool) {
         content.setHighlight(on, animated: animated)
     }
