@@ -108,7 +108,10 @@ struct MessageList: UIViewRepresentable {
         coordinator.onScroll = onScroll
         coordinator.onReachedOldest = onReachedOldest
         coordinator.externalCallbacks = callbacks
-        coordinator.currentUID = currentUID
+        if coordinator.currentUID != currentUID {
+            coordinator.currentUID = currentUID
+            coordinator.relayoutAll()
+        }
 
         coordinator.updateOutboxStates(outboxStates, tableView: tableView)
 
@@ -231,7 +234,10 @@ struct MessageList: UIViewRepresentable {
             textStyleObserver = NotificationCenter.default.addObserver(
                 forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.noteTextStyleChanged() }
+                MainActor.assumeIsolated {
+                    self?.metrics = LayoutMetrics()
+                    self?.relayoutAll()
+                }
             }
         }
 
@@ -308,7 +314,7 @@ struct MessageList: UIViewRepresentable {
         }
 
         private func captureViewport(_ tableView: UITableView, forceBottom: Bool) -> ViewportAnchor {
-            let atBottom = forceBottom || distanceFromBottom(tableView) <= 8
+            let atBottom = forceBottom || distanceFromBottom(tableView) <= ChatStore.bottomTolerance
             var anchorID: String?
             var anchorDelta: CGFloat = 0
             if !atBottom, let indexPath = tableView.indexPathsForVisibleRows?.max() {
@@ -453,10 +459,9 @@ struct MessageList: UIViewRepresentable {
             reconfigureRows(ids, in: tableView, animated: true)
         }
 
-        /// 动态字体变化：度量与缓存全失效，整表重排。
-        private func noteTextStyleChanged() {
+        /// 缓存全失效、整表重排（动态字体 / 切换账号）。
+        func relayoutAll() {
             guard let tableView, let dataSource else { return }
-            metrics = LayoutMetrics()
             layoutCache.removeAll()
             let viewport = captureViewport(tableView, forceBottom: false)
             isApplying = true
@@ -511,6 +516,7 @@ struct MessageList: UIViewRepresentable {
             }
 
             isJumping = true
+            isScrolling = false
             activeJump = request
             jumpTimeout?.cancel()
 
@@ -713,7 +719,7 @@ struct MessageList: UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !isApplying, let tableView = scrollView as? UITableView else { return }
             let distance = distanceFromBottom(tableView)
-            isPinnedToBottom = distance <= 8
+            isPinnedToBottom = distance <= ChatStore.bottomTolerance
             onScroll(distance)
             let top = topOffsetY(tableView)
             let prefetch = max(1200, tableView.bounds.height * 2)

@@ -24,11 +24,22 @@ struct OutboxEntry: Identifiable, Sendable, Hashable {
         case failed(reason: String)
     }
 
-    init(content: String) {
+    /// The newest message id loaded when the bubble went up; its echo must be newer.
+    let newestKnownID: Int64
+
+    init(content: String, after newestKnownID: Int64 = 0) {
         self.id = UUID().uuidString
         self.content = content
         self.createdAt = Date()
         self.state = .sending
+        self.newestKnownID = newestKnownID
+    }
+
+    /// Message text as the server may echo it back: entities decoded, runs of whitespace collapsed.
+    static func normalized(_ text: String) -> String {
+        let entities = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#039;", "'"), ("&amp;", "&")]
+        let decoded = entities.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+        return decoded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     var isFailed: Bool {

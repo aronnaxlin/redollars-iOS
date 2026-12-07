@@ -46,4 +46,21 @@ struct ChatStoreEditTests {
 
         #expect(store.messages.first { $0.id.value == 1 }?.isDeleted == true)
     }
+
+    @Test func framesApplyInArrivalOrder() async {
+        let store = ChatStore(store: nil)
+        let like = Reaction(emoji: "👍", userId: 2, nickname: "b", avatar: nil)
+        let heart = Reaction(emoji: "❤️", userId: 2, nickname: "b", avatar: nil)
+        await store.apply(.newMessages([dto(1)]))
+        await store.apply(.reactionAdd(messageId: 1, reaction: like))
+        await store.apply(.reactionRemove(messageId: 1, userId: 2, emoji: "👍"))
+        await store.apply(.reactionAdd(messageId: 1, reaction: heart))
+
+        #expect(store.messages.first?.reactions == [heart])
+    }
+
+    @Test func echoTextMatchesDespiteEntitiesAndSpacing() {
+        #expect(OutboxEntry.normalized("a &amp; b\n\n&lt;c&gt;") == OutboxEntry.normalized("a & b <c>"))
+        #expect(OutboxEntry.normalized("a b") != OutboxEntry.normalized("ab"))
+    }
 }

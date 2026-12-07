@@ -14,6 +14,9 @@ actor DollarsSocket {
     private var receiveLoop: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    /// Frames go out in order, the handshake first, so identify always precedes pending_message.
+    private var outgoing: Task<Void, Never>?
+    private var reconnectAttempts = 0
 
     private let continuation: AsyncStream<WsEvent>.Continuation
     private var uid: String?
@@ -70,8 +73,9 @@ actor DollarsSocket {
     /// 而后端按 uid + 内容哈希登记 pending —— 不补发则 tempId 永不回传。
     func updateUID(_ uid: String) async {
         guard self.uid != uid else { return }
+        presenceProfile = nil
         self.uid = uid
-        await send(.identify(uid: uid))
+        send(.identify(uid: uid))
         logger.info("已补发带 uid 的 identify")
     }
 
@@ -80,7 +84,7 @@ actor DollarsSocket {
     func enablePresence(uid: String, name: String?, avatar: String?) async {
         self.uid = uid
         presenceProfile = (name: name, avatar: avatar)
-        await send(.join(uid: uid, name: name, avatar: avatar))
+        send(.join(uid: uid, name: name, avatar: avatar))
         logger.info("已发送 join，开启 presence 分享")
     }
 
@@ -89,21 +93,45 @@ actor DollarsSocket {
         presenceProfile = nil
     }
 
+    /// The server keeps a socket's identity and presence until it closes, so signing out reopens anonymously.
+    func signOut() {
+        uid = nil
+        presenceProfile = nil
+        guard !isStopping, task != nil else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        openSocket()
+    }
+
     func setListenJoined(_ joined: Bool) async {
         guard joined != isListenJoined else { return }
         isListenJoined = joined
-        await send(joined ? .listenJoin : .listenLeave)
+        send(joined ? .listenJoin : .listenLeave)
     }
 
     // MARK: - 发送
 
-    func send(_ command: WsCommand) async {
-        guard let task else { return }
+    func send(_ command: WsCommand) {
+        guard let socket = task else { return }
+        let previous = outgoing
+        outgoing = Task { [weak self] in
+            await previous?.value
+            await self?.transmit(command.json, on: socket)
+        }
+    }
+
+    /// A failure on a socket that has since been replaced is our own teardown, not a broken link.
+    @discardableResult
+    private func transmit(_ text: String, on socket: URLSessionWebSocketTask) async -> Bool {
+        guard socket === task else { return false }
         do {
-            try await task.send(.string(command.json))
+            try await socket.send(.string(text))
+            return true
         } catch {
+            guard socket === task, !isStopping else { return false }
             logger.error("WS 发送失败：\(error.localizedDescription, privacy: .public)")
             scheduleReconnect()
+            return false
         }
     }
 
@@ -117,18 +145,23 @@ actor DollarsSocket {
         socket.resume()
         logger.info("WS 连接中")
 
-        Task { [uid, presenceProfile, isListenJoined] in
-            if let uid {
-                await self.send(.identify(uid: uid))
-                // 已授权分享 presence → 重发 join，重连后打字/在线状态才继续可用。
-                if let presenceProfile {
-                    await self.send(.join(uid: uid, name: presenceProfile.name, avatar: presenceProfile.avatar))
-                }
-            } else {
-                // 未登录也能读，identify 不带 uid
-                await self.sendRaw(#"{"type":"identify"}"#)
+        var frames: [String] = []
+        if let uid {
+            frames.append(WsCommand.identify(uid: uid).json)
+            // 已授权分享 presence → 重发 join，重连后打字/在线状态才继续可用。
+            if let presenceProfile {
+                frames.append(WsCommand.join(uid: uid, name: presenceProfile.name, avatar: presenceProfile.avatar).json)
             }
-            if isListenJoined { await self.send(.listenJoin) }
+        } else {
+            // 未登录也能读，identify 不带 uid
+            frames.append(#"{"type":"identify"}"#)
+        }
+        if isListenJoined { frames.append(WsCommand.listenJoin.json) }
+        outgoing = Task { [weak self] in
+            for frame in frames {
+                guard let self, await self.transmit(frame, on: socket) else { return }
+            }
+            await self?.didHandshake(on: socket)
         }
 
         lastInboundAt = .now
@@ -149,8 +182,10 @@ actor DollarsSocket {
         }
     }
 
-    private func sendRaw(_ text: String) async {
-        try? await task?.send(.string(text))
+    private func didHandshake(on socket: URLSessionWebSocketTask) {
+        guard socket === task else { return }
+        reconnectAttempts = 0
+        continuation.yield(.connected)
     }
 
     private func runReceiveLoop() async {
@@ -204,8 +239,11 @@ actor DollarsSocket {
 
     private func scheduleReconnect() {
         guard !isStopping, reconnectTask == nil else { return }
+        continuation.yield(.connectionLost)
+        let delay = min(AppConfig.reconnectDelay * (1 << min(reconnectAttempts, 4)), .seconds(30))
+        reconnectAttempts += 1
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: AppConfig.reconnectDelay)
+            try? await Task.sleep(for: delay)
             guard let self, !Task.isCancelled else { return }
             await self.performReconnect()
         }
@@ -216,11 +254,11 @@ actor DollarsSocket {
         guard !isStopping else { return }
         logger.info("WS 重连")
         openSocket()
-        // 重连后由 MessageRepository 触发 gap recovery（since_db_id 补洞）
-        continuation.yield(.unhandled(type: "__reconnected", raw: ""))
     }
 
     private func teardown() {
+        outgoing?.cancel()
+        outgoing = nil
         heartbeat?.cancel()
         heartbeat = nil
         receiveLoop?.cancel()

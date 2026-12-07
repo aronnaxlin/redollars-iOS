@@ -139,7 +139,7 @@ struct MessageRepositoryTests {
         #expect(query.contains("since_db_id=30"))
     }
 
-    @Test("补洞无缺口时返回 nil")
+    @Test("补洞无缺口时不改动集合")
     func gapRecoveryNoGap() async throws {
         StubURLProtocol.set([.json("[]")])
         defer { StubURLProtocol.reset() }
@@ -147,7 +147,7 @@ struct MessageRepositoryTests {
         let repo = makeRepository()
         _ = await repo.apply([dto(id: 1)])
 
-        #expect(try await repo.recoverGap() == nil)
+        #expect(try await repo.recoverGap() == false)
     }
 
     @Test("补洞把缺失的消息并回集合")
@@ -160,9 +160,9 @@ struct MessageRepositoryTests {
 
         let repo = makeRepository()
         _ = await repo.apply([dto(id: 1)])
-        let result = try await repo.recoverGap()
+        #expect(try await repo.recoverGap() == true)
 
-        #expect(result?.map(\.id.value) == [1, 2, 3])
+        #expect(await repo.window().messages.map(\.id.value) == [1, 2, 3])
     }
 
     @Test("集合为空且无缓存时补洞不发请求")
@@ -171,7 +171,64 @@ struct MessageRepositoryTests {
         defer { StubURLProtocol.reset() }
 
         let repo = makeRepository()
-        #expect(try await repo.recoverGap() == nil)
+        #expect(try await repo.recoverGap() == false)
         #expect(StubURLProtocol.capturedRequests.isEmpty)
+    }
+
+    private static func param(_ request: URLRequest, _ name: String) -> String? {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == name }?.value
+    }
+
+    @Test("补洞逐页拉到不满一页为止 —— 服务端每页最多 100 条")
+    func gapRecoveryPages() async throws {
+        let full = MessageFixture.array((2...101).map { MessageFixture.json(id: Int64($0)) })
+        StubURLProtocol.set([
+            .json(full, matches: { Self.param($0, "since_db_id") == "1" }),
+            .json(MessageFixture.array([MessageFixture.json(id: 102)]),
+                  matches: { Self.param($0, "since_db_id") == "101" }),
+        ])
+        defer { StubURLProtocol.reset() }
+
+        let repo = makeRepository()
+        _ = await repo.apply([dto(id: 1)])
+        _ = try await repo.recoverGap()
+
+        #expect(await repo.window().messages.map(\.id.value) == Array(1...102))
+        #expect(StubURLProtocol.capturedRequests.count == 2)
+    }
+
+    @Test("落后太多页时丢掉旧窗口、从最新一页重来，不在中间留洞")
+    func gapRecoveryRestartsWhenTooFarBehind() async throws {
+        let full = MessageFixture.array((2...101).map { MessageFixture.json(id: Int64($0)) })
+        StubURLProtocol.set([
+            .json(full, matches: { Self.param($0, "since_db_id") != nil }),
+            .json(MessageFixture.array([MessageFixture.json(id: 5000)])),
+        ])
+        defer { StubURLProtocol.reset() }
+
+        let repo = makeRepository()
+        _ = await repo.apply([dto(id: 1)])
+        _ = try await repo.recoverGap()
+
+        #expect(await repo.window().messages.map(\.id.value) == [5000])
+        #expect(StubURLProtocol.capturedRequests.count == MessageRepository.gapMaxPages + 1)
+    }
+
+    @Test("跳转拉来的上下文不带走翻页游标")
+    func contextIslandKeepsPagingCursor() async throws {
+        StubURLProtocol.set([
+            .json(MessageFixture.array((45...55).map { MessageFixture.json(id: Int64($0)) }),
+                  matches: { $0.url?.path.contains("context") == true }),
+            .json("[]"),
+        ])
+        defer { StubURLProtocol.reset() }
+
+        let repo = makeRepository()
+        _ = await repo.apply((100...140).map { dto(id: Int64($0)) })
+        #expect(try await repo.loadContext(of: 50) == true)
+        _ = try await repo.loadOlder()
+
+        #expect(StubURLProtocol.capturedRequests.last.flatMap { Self.param($0, "before_id") } == "100")
     }
 }

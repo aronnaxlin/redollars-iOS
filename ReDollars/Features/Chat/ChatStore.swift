@@ -51,6 +51,14 @@ final class ChatStore {
     /// 立刻触发向前翻页往列表头部插内容，把滚动位置从底部推走。
     private(set) var hasLoadedInitial = false
 
+    static let bottomTolerance: CGFloat = 20
+    private var shownVersion = -1
+    private var catchUpTask: Task<Void, Never>?
+    private var catchUpQueued = false
+    private var typingExpiry: [String: Task<Void, Never>] = [:]
+    private static let typingTimeout: Duration = .seconds(10)
+    private var notificationsRefresh: Task<Void, Never>?
+
     /// WebView 引擎由 `BangumiSession` 持有 —— 发帖需要它，启动时注入
     @ObservationIgnored
     private weak var engine: BangumiWebEngine?
@@ -199,17 +207,13 @@ final class ChatStore {
 
     /// 右下角「回到底部」按钮是否可见。
     ///
-    /// ⚠️ **与 `isAtBottom` 分开、用不同阈值**。贴底判定 50pt，按钮显隐用带迟滞的
+    /// ⚠️ **与 `isAtBottom` 分开、用不同阈值**。贴底判定 `bottomTolerance`，按钮显隐用带迟滞的
     /// 120/60pt：明显上翻（>120）才亮，靠近底部（<60）才灭，中间区间保持原状。
-    /// 两套阈值 + 迟滞区把「显隐」和「贴底」拉开间距，避免在单一临界点附近来回抖动
-    /// 造成按钮闪烁 —— 这正是早期用同一个 50pt 阈值既管贴底又管显隐时的病根。
-    /// 对照 preact：`isAtBottom` 用 SCROLL_BOTTOM_THRESHOLD=50，按钮用 NEAR_BOTTOM_THRESHOLD=150。
     private(set) var showScrollButton = false
 
     /// 滚动测量的统一入口：距底距离，贴底为 0，越大越往上翻。
-    /// 一处收敛「贴底」（20pt）与「按钮显隐」（带迟滞的 120/60pt，消临界抖动）两个派生状态。
     func updateScrollOffset(_ offset: CGFloat) {
-        let atBottom = offset <= 20
+        let atBottom = offset <= Self.bottomTolerance
         if atBottom != isAtBottom { isAtBottom = atBottom }
 
         // 贴底时同步已读状态（已看到最新消息）。messages 按 id 升序，末条即最大，避免每帧 O(n) 扫描。
@@ -287,6 +291,7 @@ final class ChatStore {
     func applySignedInUID(_ uid: Int64?) async {
         guard currentUID != uid else { return }
         currentUID = uid
+        resetAccountState()
         // 账号变了（切号 / 退出）→ 上一账号的站内绝交名单作废，先清掉再让新账号收割重填。
         resetSiteBlocksIfOwnerChanged(to: uid)
         rebuildDisplayItems()
@@ -298,7 +303,7 @@ final class ChatStore {
             // 冷启动已登录时 WebView 不会自己加载 bgm 页 → 主动收割一次站内绝交名单。
             engine?.refreshIgnoreList()
         } else {
-            await socket.disablePresence()
+            await socket.signOut()
         }
     }
 
@@ -409,15 +414,8 @@ final class ChatStore {
         connectionState = .connecting
 
         // ① 先出缓存 —— 冷启动秒开，不等网络
-        let cached = await repository.loadCached()
-        if !cached.isEmpty {
-            messages = cached
-            rebuildDisplayItems()
-        }
-
-        // ② 再拉网络校正
-        await loadInitialMessages()
-        hasLoadedInitial = true
+        _ = await repository.loadCached()
+        await syncFromRepository()
 
         let stream = socket.events
         consumeTask = Task { [weak self] in
@@ -425,6 +423,8 @@ final class ChatStore {
                 await self?.apply(event)
             }
         }
+        // ② 再补洞 + 拉网络校正；WS 握手完成后还会再对一次账，盖住两者之间的空窗。
+        scheduleCatchUp()
         await socket.connect(uid: currentUID.map(String.init))
     }
 
@@ -435,44 +435,12 @@ final class ChatStore {
         connectionState = .idle
     }
 
-    /// 回到前台时重新对账。
-    ///
-    /// 后台期间收不到 WS 帧，回来后有两类缺口，**必须分别补**：
-    /// 1. **新消息**（后台期间别人发的）—— `recoverGap`（`since_db_id` 游标）连续补回，避免窗口断裂；
-    /// 2. **就地更新**（贴贴/取消贴贴、编辑、撤回）—— 这些**不产生新消息**，`recoverGap` 一条都补不回来
-    ///    （用户实测症状：贴贴/编辑后不同步，得重进 App）。唯一办法是**重拉最近窗口**，让 `absorb`
-    ///    按同 id 覆盖，把最新的 reactions / 正文 / `is_deleted` 对账进来。
-    ///
-    /// 同时强制重连 WS（后台 socket 可能已被系统关闭且未抛错），恢复后续实时推送。
-    /// 首屏还没落定（`hasLoadedInitial == false`）就不插手，交给 `start()` 正常流程。
+    /// 回到前台：后台期间 socket 可能已被系统关掉却没抛错，强制重连；新消息与就地更新（编辑/撤回/贴贴）都要重新对账。
     func handleForeground() async {
         guard hasLoadedInitial else { return }
+        clearAllTyping()
         await socket.reconnect()
-        await listen.refresh()
-        do {
-            _ = try await repository.recoverGap()          // 补新消息（连续）
-            messages = try await repository.refreshFromNetwork(limit: 40)   // 对账就地更新
-            updateUnreadCount()
-            rebuildDisplayItems()
-            connectionState = .live
-        } catch {
-            logger.error("前台对账失败：\(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    // MARK: - REST 首屏
-
-    private func loadInitialMessages() async {
-        do {
-            messages = try await repository.refreshFromNetwork(limit: 40)
-            rebuildDisplayItems()
-        } catch {
-            logger.error("首屏加载失败：\(error.localizedDescription, privacy: .public)")
-            // 有缓存时不把整屏判为失败 —— 用户仍能看历史
-            if messages.isEmpty {
-                connectionState = .failed(error.localizedDescription)
-            }
-        }
+        scheduleCatchUp()
     }
 
     // MARK: - 分页与补洞
@@ -483,26 +451,10 @@ final class ChatStore {
         isLoadingOlder = true
         defer { isLoadingOlder = false }
         do {
-            if let updated = try await repository.loadOlder() {
-                messages = updated
-                rebuildDisplayItems()
-            } else {
-                hasReachedOldest = await repository.hasReachedOldest
-            }
+            _ = try await repository.loadOlder()
+            await syncFromRepository()
         } catch {
             logger.error("翻页失败：\(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// 断线重连后补齐缺口，再恢复实时消费。
-    private func recoverGap() async {
-        do {
-            if let updated = try await repository.recoverGap() {
-                messages = updated
-                rebuildDisplayItems()
-            }
-        } catch {
-            logger.error("补洞失败：\(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -511,15 +463,15 @@ final class ChatStore {
     func apply(_ event: WsEvent) async {
         switch event {
         case .newMessages(let incoming):
-            merge(incoming)
+            await merge(incoming)
             connectionState = .live
 
         case .messageDeleted(let id):
-            applyDeletion(id)
+            await applyDeletion(id)
             connectionState = .live
 
         case .messageEdited(let updated):
-            applyEdit(updated)
+            await applyEdit(updated)
             connectionState = .live
 
         case .onlineCount(let count):
@@ -527,21 +479,19 @@ final class ChatStore {
             connectionState = .live
 
         case .typingStart(let user):
-            if let uid = user.uid {
-                typingUsers[uid] = user.nickname ?? "有人"
+            if let uid = user.uid, uid != currentUID.map(String.init) {
+                noteTyping(uid, name: user.nickname)
             }
 
         case .typingStop(let user):
-            if let uid = user.uid {
-                typingUsers.removeValue(forKey: uid)
-            }
+            if let uid = user.uid { clearTyping(uid) }
 
         case .reactionAdd(let messageId, let reaction):
-            applyReactionAdd(messageId: messageId, reaction: reaction)
+            await applyReactionAdd(messageId: messageId, reaction: reaction)
             connectionState = .live
 
         case .reactionRemove(let messageId, let userId, let emoji):
-            applyReactionRemove(messageId: messageId, userId: userId, emoji: emoji)
+            await applyReactionRemove(messageId: messageId, userId: userId, emoji: emoji)
             connectionState = .live
 
         case .listenState(let playback, _):
@@ -553,31 +503,34 @@ final class ChatStore {
         case .pong:
             connectionState = .live
 
-        case .unhandled(let type, _):
-            if type == "__reconnected" {
-                logger.info("重连完成，开始补洞")
-                await listen.refresh()
-                await recoverGap()
-            }
+        case .notification:
+            scheduleNotificationsRefresh()
+
+        case .connected:
+            connectionState = .live
+            clearAllTyping()
+            scheduleCatchUp()
+
+        case .connectionLost:
+            connectionState = .connecting
+
+        case .unhandled:
+            break
         }
     }
 
-    /// 按 `id` 去重合并并保持正序。tempId 回填的替换逻辑在发送闭环落地时补。
-    private func merge(_ incoming: [MessageDTO]) {
+    /// 按 `id` 去重合并并保持正序；带 tempId 回来的消息替换掉对应的乐观气泡。
+    private func merge(_ incoming: [MessageDTO]) async {
         guard !incoming.isEmpty else { return }
 
-        // ★ tempId 回填：后端在广播时把客户端登记的 tempId 附在**消息对象内**回传，
-        // 命中即移除对应乐观气泡
-        for message in incoming {
-            if let tempID = message.tempID, outbox.removeValue(forKey: tempID) != nil {
-                logger.info("tempId 回传命中，乐观气泡已替换")
-            }
-        }
         // 翻阅历史期间才累计未读；贴底时新消息会被自动跟随，不算未读。
         // 自己发的消息一律不计（对照 preact：`uid === currentUserId` 直接标已读）。
         if !isAtBottom {
             let known = Set(messages.map(\.id.value))
-            let fresh = incoming.filter { !known.contains($0.id.value) && $0.uid.value != currentUID }
+            let blocked = effectiveBlocked
+            let fresh = incoming.filter {
+                !known.contains($0.id.value) && $0.uid.value != currentUID && !blocked.contains($0.uid.value)
+            }
             // 本轮首批未读 → 记下最早那条作为 ⌄ 第一跳锚点（incoming 已按时间正序）。
             if firstUnreadID == nil, let earliest = fresh.first {
                 firstUnreadID = earliest.id.value
@@ -586,17 +539,25 @@ final class ChatStore {
             mentionJumpList.append(contentsOf: fresh.filter(mentionsMe).map(\.id.value))
         }
 
-        Task { [weak self] in
-            guard let self else { return }
-            let updated = await self.repository.apply(incoming)
-            self.messages = updated
-            // 新消息入库后更新 maxSeenID（用于已读同步）
-            if let maxId = updated.map(\.id.value).max(), maxId > self.maxSeenID {
-                self.maxSeenID = maxId
-            }
-            self.updateUnreadCount()
-            self.rebuildDisplayItems()
+        await repository.apply(incoming)
+        let echoed = incoming.compactMap(\.tempID).filter { outbox.removeValue(forKey: $0) != nil }
+        await syncFromRepository()
+        if !echoed.isEmpty { rebuildDisplayItems() }
+        if isAtBottom, let newest = incoming.map(\.id.value).max() {
+            markSeen(upTo: newest)
         }
+    }
+
+    /// The repository is the one copy of the window; adopt it unless an older window lands after a newer one.
+    private func syncFromRepository() async {
+        let window = await repository.window()
+        guard window.version > shownVersion else { return }
+        shownVersion = window.version
+        messages = window.messages
+        hasReachedOldest = window.reachedOldest
+        updateUnreadCount()
+        dropEchoedOutbox()
+        rebuildDisplayItems()
     }
 
     private func rebuildDisplayItems() {
@@ -644,17 +605,19 @@ final class ChatStore {
         await stopTyping()
 
         // ① 乐观气泡先上屏
-        var entry = OutboxEntry(content: content)
+        var entry = OutboxEntry(content: content, after: messages.last?.id.value ?? 0)
         outbox[entry.id] = entry
         rebuildDisplayItems()
 
-        // ② WS 登记 —— **必须先于发帖**，后端按 uid + 内容哈希登记，窗口 10 秒。
+        // ② 同源发帖的前置：WebView 需停在 bgm.tv 域下。先就位再登记，免得慢导航吃掉 10 秒登记窗口。
+        await engine.ensureOnBangumiOrigin()
+
+        // ③ WS 登记 —— **必须先于发帖**，后端按 uid + 内容哈希登记，窗口 10 秒。
         //    identify 必须已带 uid，否则匹配不上（applySignedInUID 已保证）。
         await socket.send(.pendingMessage(tempID: entry.id, content: content))
-
-        // ③ 同源发帖。前置：WebView 需停在 bgm.tv 域下
-        await engine.ensureOnBangumiOrigin()
         let result = await engine.postToDollars(content)
+        // 回声可能比发帖结果先到，气泡已被换成真消息。
+        guard outbox[entry.id] != nil else { return }
 
         guard result.ok else {
             entry.state = .failed(reason: "HTTP \(result.httpStatus)")
@@ -733,11 +696,14 @@ final class ChatStore {
         do {
             if let confirmed = try await rest.confirmMessage(uid: uid, message: entry.content) {
                 logger.info("confirm 查到消息已入库，乐观气泡替换为真实消息")
+                await repository.apply([confirmed])
                 outbox.removeValue(forKey: entry.id)
-                messages = await repository.apply([confirmed])
+                await syncFromRepository()
                 rebuildDisplayItems()
                 return
             }
+            // confirm 只回溯 20 秒；切后台久了，真消息可能已由补洞拉回。
+            dropEchoedOutbox()
             markFailed(entry, reason: "未确认送达")
         } catch {
             logger.error("confirm 失败：\(error.localizedDescription, privacy: .public)")
@@ -786,10 +752,8 @@ final class ChatStore {
     func loadContextIfNeeded(messageId: Int64) async -> Bool {
         if messages.contains(where: { $0.id.value == messageId }) { return true }
         do {
-            let ctx = try await rest.context(of: FlexInt64(messageId))
-            guard !ctx.isEmpty else { return false }
-            messages = await repository.apply(ctx)
-            rebuildDisplayItems()
+            guard try await repository.loadContext(of: messageId) else { return false }
+            await syncFromRepository()
             return messages.contains(where: { $0.id.value == messageId })
         } catch {
             logger.error("加载消息上下文失败: \(error.localizedDescription)")
@@ -1024,16 +988,16 @@ final class ChatStore {
 // MARK: - In-place updates
 
 extension ChatStore {
-    private func applyDeletion(_ id: Int64) {
-        updateMessage(id) { $0.isDeleted == true ? nil : $0.markingDeleted() }
+    private func applyDeletion(_ id: Int64) async {
+        await updateMessage(id) { $0.isDeleted == true ? nil : $0.markingDeleted() }
     }
 
-    private func applyEdit(_ updated: MessageDTO) {
-        updateMessage(updated.id.value) { _ in updated }
+    private func applyEdit(_ updated: MessageDTO) async {
+        await updateMessage(updated.id.value) { _ in updated }
     }
 
-    private func applyReactionAdd(messageId: Int64, reaction: Reaction) {
-        updateMessage(messageId) { message in
+    private func applyReactionAdd(messageId: Int64, reaction: Reaction) async {
+        await updateMessage(messageId) { message in
             var reactions = message.reactions ?? []
             guard !reactions.contains(where: { $0.emoji == reaction.emoji && $0.userId == reaction.userId }) else {
                 return nil
@@ -1043,25 +1007,114 @@ extension ChatStore {
         }
     }
 
-    private func applyReactionRemove(messageId: Int64, userId: Int64, emoji: String) {
-        updateMessage(messageId) { message in
+    private func applyReactionRemove(messageId: Int64, userId: Int64, emoji: String) async {
+        await updateMessage(messageId) { message in
             var reactions = message.reactions ?? []
             reactions.removeAll { $0.emoji == emoji && $0.userId == Int(userId) }
             return message.withReactions(reactions)
         }
     }
 
-    /// The repository owns the message window and every new batch replaces `messages` with its copy,
-    /// so in-place changes must go through it or the next incoming message reverts them.
-    private func updateMessage(_ id: Int64, _ transform: (MessageDTO) -> MessageDTO?) {
-        guard let index = messages.firstIndex(where: { $0.id.value == id }),
-              let updated = transform(messages[index]) else { return }
-        messages[index] = updated
-        rebuildDisplayItems()
-        Task { [weak self] in
-            guard let self else { return }
-            self.messages = await self.repository.apply([updated])
-            self.rebuildDisplayItems()
+    /// The repository owns the message window, so in-place changes apply to its copy, in frame order.
+    private func updateMessage(_ id: Int64, _ transform: @escaping @Sendable (MessageDTO) -> MessageDTO?) async {
+        guard await repository.update(id, transform) else { return }
+        await syncFromRepository()
+    }
+}
+
+// MARK: - 对账、账号、打字、通知
+
+extension ChatStore {
+
+    /// Runs one catch-up after any in flight; repeated requests while one waits collapse into it.
+    private func scheduleCatchUp() {
+        guard !catchUpQueued else { return }
+        catchUpQueued = true
+        let previous = catchUpTask
+        catchUpTask = Task { [weak self] in
+            await previous?.value
+            self?.catchUpQueued = false
+            await self?.catchUp()
+        }
+    }
+
+    /// 新消息走 `recoverGap`（since_db_id 连续补）；编辑/撤回/贴贴不产生新消息，只能重拉最近一页按 id 覆盖。
+    private func catchUp() async {
+        await listen.refresh()
+        var failure: String?
+        do {
+            try await repository.recoverGap()
+            try await repository.refreshFromNetwork(limit: 40)
+        } catch {
+            failure = error.localizedDescription
+            logger.error("对账失败：\(error.localizedDescription, privacy: .public)")
+        }
+        await syncFromRepository()
+        // 有缓存时不把整屏判为失败 —— 用户仍能看历史
+        if let failure, messages.isEmpty { connectionState = .failed(failure) }
+        hasLoadedInitial = true
+        await loadNotifications()
+    }
+
+    private func resetAccountState() {
+        ownNickname = nil
+        ownAvatar = nil
+        lastJoinedNickname = nil
+        notifications = []
+        notificationCount = 0
+        readStateSyncTask?.cancel()
+        lastReadID = 0
+        maxSeenID = 0
+        unreadCount = 0
+        typingStopTask?.cancel()
+        isTypingActive = false
+        outbox.removeAll()
+    }
+
+    private func noteTyping(_ uid: String, name: String?) {
+        typingUsers[uid] = name ?? "有人"
+        typingExpiry[uid]?.cancel()
+        // 对方断线时服务端不会补发 typing_stop（对照 preact TYPING_AUTO_CLEAR）。
+        typingExpiry[uid] = Task { [weak self] in
+            try? await Task.sleep(for: Self.typingTimeout)
+            guard !Task.isCancelled else { return }
+            self?.clearTyping(uid)
+        }
+    }
+
+    private func clearTyping(_ uid: String) {
+        typingExpiry.removeValue(forKey: uid)?.cancel()
+        typingUsers.removeValue(forKey: uid)
+    }
+
+    private func clearAllTyping() {
+        typingExpiry.values.forEach { $0.cancel() }
+        typingExpiry.removeAll()
+        typingUsers.removeAll()
+    }
+
+    private func scheduleNotificationsRefresh() {
+        notificationsRefresh?.cancel()
+        notificationsRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await self?.loadNotifications()
+        }
+    }
+
+    /// An echo that came back by REST carries no tempId; match it to its bubble by sender and text instead.
+    private func dropEchoedOutbox() {
+        guard let uid = currentUID, !outbox.isEmpty else { return }
+        var claimed = Set<Int64>()
+        for entry in outbox.values.sorted(by: { $0.createdAt < $1.createdAt }) {
+            let text = OutboxEntry.normalized(entry.content)
+            guard let echo = messages.first(where: {
+                $0.uid.value == uid && $0.id.value > entry.newestKnownID && !claimed.contains($0.id.value)
+                    && $0.sentAt > entry.createdAt.addingTimeInterval(-60)
+                    && OutboxEntry.normalized($0.message) == text
+            }) else { continue }
+            claimed.insert(echo.id.value)
+            outbox.removeValue(forKey: entry.id)
         }
     }
 }

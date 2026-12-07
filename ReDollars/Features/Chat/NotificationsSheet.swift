@@ -50,6 +50,7 @@ struct NotificationsSheet: View {
                     }
                 }
             }
+            .task { await store.loadNotifications() }
         }
     }
 }

@@ -22,6 +22,11 @@ enum WsEvent: Sendable {
     case listenState(ListenPlayback, ListenEvent?)
     case listenListeners(ListenListeners)
     case pong
+    /// The user has a new notification; the frame's own shape differs from REST, so callers refetch.
+    case notification
+    /// Handshake sent on a fresh socket: whatever happened while it was down must be fetched again.
+    case connected
+    case connectionLost
     /// 尚未建模的帧 —— 保留原始 JSON 以便观测，不做静默丢弃
     case unhandled(type: String, raw: String)
 
@@ -133,11 +138,13 @@ enum WsEventDecoder {
         case "pong":
             return .pong
 
+        case "notification":
+            return .notification
+
         // ── 已知但暂不处理（Phase 3 社交功能，届时再建模，不静默吞、保留 raw 可观测）──
         // read_state_update                已读回执   payload:{user_id, last_read_id}
         // presence_result / presence_update 在线名单   {users:[…]} / {user}
         //                                  iOS 目前只用 online_count_update 的人数，不渲染名单
-        // notification                     用户通知/@提及推送（无通知中心；推送在 Phase 4）
         // 后端出站事件全集见 refs/backend `hub.broadcast`/`sendToUser` —— 已在此逐条对照。
         default:
             return .unhandled(type: type, raw: text)

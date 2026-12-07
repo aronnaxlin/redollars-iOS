@@ -73,7 +73,7 @@ extension MessageList.Coordinator {
         isAutoScrolling = false
         autoScrollTimeout?.cancel()
         autoScrollTimeout = nil
-        isPinnedToBottom = distanceFromBottom(tableView) <= 8
+        isPinnedToBottom = distanceFromBottom(tableView) <= ChatStore.bottomTolerance
         endScrolling(tableView)
     }
 }
