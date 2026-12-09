@@ -47,6 +47,8 @@ final class ListenPlayer {
     @ObservationIgnored var onPause: (() -> Void)?
 
     @ObservationIgnored private let player = AVPlayer()
+    @ObservationIgnored private let cache = ListenAudioCache()
+    @ObservationIgnored private var playerObservations: [NSKeyValueObservation] = []
     @ObservationIgnored private var playback: ListenPlayback?
     @ObservationIgnored private var clock = ListenClock()
     @ObservationIgnored private var ticker: Task<Void, Never>?
@@ -99,6 +101,8 @@ final class ListenPlayer {
         ticker = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        playerObservations = []
+        cache.prefetch([], keep: nil)
         let remote = MPRemoteCommandCenter.shared()
         [remote.playCommand, remote.pauseCommand, remote.togglePlayPauseCommand, remote.nextTrackCommand]
             .forEach { $0.removeTarget(nil) }
@@ -133,8 +137,10 @@ final class ListenPlayer {
         failure = nil
         guard let url = playback?.current?.audioURL else { return }
         tries += 1
-        let item = AVPlayerItem(url: url)
+        let source = cache.playableURL(for: url)
+        let item = AVPlayerItem(url: source)
         item.preferredForwardBufferDuration = 8
+        player.automaticallyWaitsToMinimizeStalling = !source.isFileURL
         player.replaceCurrentItem(with: item)
     }
 
@@ -170,9 +176,15 @@ final class ListenPlayer {
         }
         let next = advance()
         keepAwakeBetweenSongs()
+        if next == .playing, let playback { prefetch(after: playback) }
         guard next != state else { return }
         state = next
         updateNowPlaying()
+    }
+
+    private func prefetch(after playback: ListenPlayback) {
+        let upcoming = playback.queue.lazy.compactMap(\.audioURL).prefix(ListenAudioCache.prefetchCount)
+        cache.prefetch(Array(upcoming), keep: playback.current?.audioURL)
     }
 
     /// A backgrounded app without sound is suspended within seconds and misses the next track.
@@ -274,6 +286,7 @@ final class ListenPlayer {
             }
         }
         observeSession()
+        observePlayer()
         registerRemoteCommands()
     }
 
@@ -309,6 +322,16 @@ final class ListenPlayer {
                     if unplugged { self?.onPause?() }
                 }
             },
+        ]
+    }
+
+    private func observePlayer() {
+        let changed: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.update() }
+        }
+        playerObservations = [
+            player.observe(\.timeControlStatus) { _, _ in changed() },
+            player.observe(\.currentItem?.status) { _, _ in changed() },
         ]
     }
 

@@ -193,3 +193,24 @@ struct ListenLyricsTests {
         #expect(lyrics.droppingCredits().status == .none)
     }
 }
+
+@Suite("Listen audio cache")
+struct ListenAudioCacheTests {
+    @Test func cachesOnlyServerListenCacheFiles() {
+        let name = ListenAudioCache.fileName(for: URL(string: "https://rd.ry.mk/listen-cache/youtube-ab-1f.m4a")!)
+        #expect(name == "youtube-ab-1f.m4a")
+        #expect(ListenAudioCache.fileName(for: URL(string: "https://music.163.com/song/media/outer/url?id=1.mp3")!) == nil)
+        #expect(ListenAudioCache.fileName(for: URL(string: "https://rd.ry.mk/api/v1/listen/state")!) == nil)
+        #expect(ListenAudioCache.fileName(for: URL(string: "http://rd.ry.mk/listen-cache/a.mp3")!) == nil)
+    }
+
+    @Test func evictsLeastRecentlyUsedUntilUnderLimit() {
+        func file(_ name: String, _ size: Int64, _ age: TimeInterval) -> ListenAudioCache.CachedFile {
+            .init(url: URL(fileURLWithPath: "/c/\(name)"), size: size, usedAt: Date(timeIntervalSince1970: age))
+        }
+        let files = [file("new", 40, 300), file("old", 40, 100), file("mid", 40, 200)]
+        #expect(ListenAudioCache.evictions(files, limit: 100).map(\.url.lastPathComponent) == ["old"])
+        #expect(ListenAudioCache.evictions(files, limit: 50).map(\.url.lastPathComponent) == ["old", "mid"])
+        #expect(ListenAudioCache.evictions(files, limit: 120).isEmpty)
+    }
+}
