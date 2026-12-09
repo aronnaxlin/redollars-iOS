@@ -34,7 +34,7 @@ struct ListenRoomView: View {
             await room.open()
             room.setListening(true)
         }
-        .onChange(of: room.current?.youTubeID) { _, id in
+        .onChange(of: room.current?.embeddedVideoID) { _, id in
             if id == nil { youTube = nil }
         }
         .sheet(isPresented: $isAdding) { ListenAddSheet(room: room) }
@@ -68,7 +68,7 @@ struct ListenRoomView: View {
 
     private func nowPlaying(_ track: ListenTrack) -> some View {
         VStack(spacing: 14) {
-            if let videoID = track.youTubeID {
+            if let videoID = track.embeddedVideoID {
                 video(videoID, track: track)
             } else if panel == .artwork {
                 ListenArtworkImage(image: room.artwork.image, cornerRadius: 14)
@@ -81,7 +81,7 @@ struct ListenRoomView: View {
             } else if panel == .queue {
                 ListenQueueList(room: room)
             }
-            info(track, showsThumbnail: panel != .artwork && track.youTubeID == nil)
+            info(track, showsThumbnail: panel != .artwork && track.embeddedVideoID == nil)
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 ListenProgress(position: room.position, duration: track.duration)
             }
@@ -181,7 +181,7 @@ struct ListenRoomView: View {
 
     private var statusText: String {
         if !room.hasToken { return "授权 Re:Dollars 后可以点歌和切歌" }
-        if room.current?.youTubeID != nil { return room.isListening ? "YouTube 只在这个页面打开时播放" : "本机没有出声" }
+        if room.current?.embeddedVideoID != nil { return room.isListening ? "YouTube 只在这个页面打开时播放" : "本机没有出声" }
         return room.player.state.text
     }
 

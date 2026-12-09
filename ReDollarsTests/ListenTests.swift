@@ -90,6 +90,11 @@ struct ListenPlaybackTests {
         let youTube = try ListenFixtures.track(#""source":"youtube","playUrl":"https://youtu.be/dQw4w9WgXcQ""#)
         #expect(youTube.audioURL == nil)
         #expect(youTube.youTubeID == "dQw4w9WgXcQ")
+        #expect(youTube.embeddedVideoID == "dQw4w9WgXcQ")
+        let cachedYouTube = try ListenFixtures.track(
+            #""source":"youtube","playUrl":"https://youtu.be/dQw4w9WgXcQ","streamUrl":"https://rd.ry.mk/y.m4a""#)
+        #expect(cachedYouTube.audioURL?.absoluteString == "https://rd.ry.mk/y.m4a")
+        #expect(cachedYouTube.embeddedVideoID == nil)
     }
 
     @Test func clockFollowsServerTime() throws {

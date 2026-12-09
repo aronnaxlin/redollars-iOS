@@ -97,6 +97,8 @@ struct ListenTrack: Decodable, Hashable, Sendable, Identifiable {
         return ListenInput.youTubeID(in: playURL)
     }
 
+    var embeddedVideoID: String? { audioURL == nil ? youTubeID : nil }
+
     var webURL: URL? { URL(string: playURL).flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil } }
 
     var neteaseID: String? { kind == .netease ? sourceID : nil }
