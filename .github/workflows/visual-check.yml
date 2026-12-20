@@ -1,0 +1,103 @@
+name: Visual Check
+
+# Agent-driven simulator screenshots. Read-only against the repo:
+# builds the app, boots a simulator, launches it and uploads PNGs.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/visual-check
+    paths:
+      - '.github/workflows/visual-check.yml'
+
+concurrency:
+  group: visual-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshot:
+    name: Build and screenshot
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Pick a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          UDID=$(xcrun simctl list devices available -j \
+            | jq -r '[.devices[][] | select(.name | startswith("iPhone"))] | .[0].udid // empty')
+          if [ -z "$UDID" ]; then
+            echo "No iPhone simulator available, creating one"
+            RUNTIME=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.platform=="iOS")] | .[0].identifier')
+            TYPE=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[] | select(.name | startswith("iPhone"))] | .[-1].identifier')
+            UDID=$(xcrun simctl create "agent-iphone" "$TYPE" "$RUNTIME")
+          fi
+          NAME=$(xcrun simctl list devices -j | jq -r --arg u "$UDID" '[.devices[][] | select(.udid==$u)][0].name')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "Using $NAME ($UDID)"
+
+      - name: Boot simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
+
+      - name: Build for simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ReDollars.xcodeproj \
+            -scheme ReDollars \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log | tail -200
+
+      - name: Install and launch
+        id: launch
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Debug-iphonesimulator/ReDollars.app"
+          test -d "$APP"
+          BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          echo "bundle_id=$BUNDLE_ID" >> "$GITHUB_OUTPUT"
+          xcrun simctl install "${{ steps.sim.outputs.udid }}" "$APP"
+          xcrun simctl launch "${{ steps.sim.outputs.udid }}" "$BUNDLE_ID"
+
+      - name: Screenshot
+        if: always()
+        run: |
+          mkdir -p shots
+          UDID="${{ steps.sim.outputs.udid }}"
+          sleep 8
+          xcrun simctl io "$UDID" screenshot shots/01-launch.png || true
+          sleep 3
+          xcrun simctl io "$UDID" screenshot shots/02-after-launch.png || true
+          xcrun simctl spawn "$UDID" log show --last 2m --predicate 'processImagePath CONTAINS "ReDollars"' \
+            > shots/app-log.txt 2>&1 || true
+          ls -la shots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-check
+          path: |
+            shots/
+            build.log
+          if-no-files-found: warn
+          retention-days: 14
