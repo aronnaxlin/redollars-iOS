@@ -137,7 +137,12 @@ final class ComposerFormatterState {
 
     // MARK: - 工具栏交互
 
-    func toggleManualMode(text: String, liveSelection: NSRange) -> ComposerManualToggleEffect {
+    func toggleManualMode(
+        text: String,
+        liveSelection: NSRange,
+        isComposing: Bool = false
+    ) -> ComposerManualToggleEffect? {
+        guard !isComposing else { return nil }
         let clampedLive = clampedSelection(liveSelection, in: text)
 
         if clampedLive.length > 0 {
@@ -171,8 +176,10 @@ final class ComposerFormatterState {
     func applyFormat(
         _ tag: BBCodeFormatTag,
         text: String,
-        liveSelection: NSRange
+        liveSelection: NSRange,
+        isComposing: Bool = false
     ) -> ComposerFormatEditEffect? {
+        guard !isComposing else { return nil }
         let activeSelection = resolveActiveSelection(text: text, liveSelection: liveSelection)
 
         if let range = activeSelection, range.length > 0 {
@@ -214,7 +221,12 @@ final class ComposerFormatterState {
         return ComposerFormatEditEffect(text: result.text, editorSelection: result.selection)
     }
 
-    func enterLinkMode(text: String, liveSelection: NSRange) -> Bool {
+    func enterLinkMode(
+        text: String,
+        liveSelection: NSRange,
+        isComposing: Bool = false
+    ) -> Bool {
+        guard !isComposing else { return false }
         guard let candidate = resolveActiveSelection(text: text, liveSelection: liveSelection) else {
             return false
         }
@@ -239,8 +251,10 @@ final class ComposerFormatterState {
     /// 确认插入 `[url=...]...[/url]`。URL 为空时退出链接模式并返回 `nil`。
     func confirmLink(
         text: String,
-        liveSelection: NSRange
+        liveSelection: NSRange,
+        isComposing: Bool = false
     ) -> ComposerFormatEditEffect? {
+        guard !isComposing else { return nil }
         let trimmed = linkURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             isLinkMode = false
@@ -296,7 +310,7 @@ final class ComposerFormatterState {
         isManualOpen = manualOpen
         isPreservingManualSelection = manualOpen && clamped.length > 0
         isVisible = true
-        previewHighlightRange = clamped.length > 0 ? clamped : nil
+        previewHighlightRange = (linkURL == nil && clamped.length > 0) ? clamped : nil
         if let linkURL {
             self.linkURL = linkURL
             isLinkMode = true

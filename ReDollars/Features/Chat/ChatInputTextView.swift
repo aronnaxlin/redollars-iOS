@@ -66,14 +66,13 @@ final class ChatInputController {
         textView?.resignFirstResponder()
     }
 
-    func applyEdit(text: String, selection: NSRange, focus: Bool) {
-        guard let textView else { return }
+    @discardableResult
+    func applyEdit(text: String, selection: NSRange, focus: Bool) -> Bool {
+        // 组字期间绝不主动 unmarkText() 或覆盖文本，避免强行提交或清掉输入法候选。
+        guard let textView, textView.markedTextRange == nil else { return false }
         isApplyingProgrammaticEdit = true
         defer { isApplyingProgrammaticEdit = false }
 
-        if textView.markedTextRange != nil {
-            textView.unmarkText()
-        }
         textView.text = text
         textView.font = .preferredFont(forTextStyle: .body)
         textView.textColor = .label
@@ -84,10 +83,12 @@ final class ChatInputController {
         }
         textView.selectedRange = clamped
         textView.scrollRangeToVisible(clamped)
+        return true
     }
 
-    func setSelection(_ range: NSRange, focus: Bool = false) {
-        guard let textView else { return }
+    @discardableResult
+    func setSelection(_ range: NSRange, focus: Bool = false) -> Bool {
+        guard let textView, textView.markedTextRange == nil else { return false }
         isApplyingProgrammaticEdit = true
         defer { isApplyingProgrammaticEdit = false }
 
@@ -97,6 +98,7 @@ final class ChatInputController {
         }
         textView.selectedRange = clamped
         textView.scrollRangeToVisible(clamped)
+        return true
     }
 
     private static func clampedRange(_ range: NSRange, utf16Length: Int) -> NSRange {
@@ -111,7 +113,7 @@ final class ChatInputController {
 
 /// 捕获用户点击输入框本身的手势，用于退出 `Aa` 保留选区态。
 final class ComposerUITextView: UITextView {
-    var onTouchBegan: (() -> Void)?
+    var onTouchBegan: (@MainActor () -> Void)?
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         onTouchBegan?()
@@ -133,15 +135,15 @@ struct ChatInputTextView: UIViewRepresentable {
     /// 待插入的补全（token 变化即把光标处 `@query` 替换成 `@username `）。
     var mentionInsertion: MentionInsertion?
     /// 选区变化回调（仅在非 SwiftUI 更新/非程序改写期间触发）。
-    var onSelectionChange: (_ text: String, _ selection: NSRange, _ isFocused: Bool, _ isComposing: Bool) -> Void = {
-        _, _, _, _ in
-    }
+    var onSelectionChange: @MainActor (
+        _ text: String, _ selection: NSRange, _ isFocused: Bool, _ isComposing: Bool
+    ) -> Void = { _, _, _, _ in }
     /// 用户主动编辑文本回调。
-    var onUserTextChange: (_ text: String, _ selection: NSRange) -> Void = { _, _ in }
+    var onUserTextChange: @MainActor (_ text: String, _ selection: NSRange) -> Void = { _, _ in }
     /// 失焦回调。
-    var onEndEditing: () -> Void = {}
+    var onEndEditing: @MainActor () -> Void = {}
     /// 用户触摸输入框回调。
-    var onTouchInEditor: () -> Void = {}
+    var onTouchInEditor: @MainActor () -> Void = {}
     /// 仅 DEBUG 预览使用的静态选区高亮（生产态为 `nil`）。
     var previewHighlightRange: NSRange?
 

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import ReDollars
@@ -71,6 +72,61 @@ struct ComposerStateTests {
             isComposing: true
         )
         #expect(!state.isVisible)
+    }
+
+    @Test("组字期间 Aa、格式按钮与链接操作均安全忽略不破坏状态")
+    func ignoresFormatterActionsDuringIMEComposition() {
+        let closedState = ComposerFormatterState()
+        let text = "nihao"
+        let range = NSRange(location: 0, length: 5)
+
+        #expect(closedState.toggleManualMode(text: text, liveSelection: range, isComposing: true) == nil)
+        #expect(!closedState.isVisible)
+        #expect(!closedState.isManualOpen)
+        #expect(closedState.applyFormat(.bold, text: text, liveSelection: range, isComposing: true) == nil)
+        #expect(!closedState.enterLinkMode(text: text, liveSelection: range, isComposing: true))
+        closedState.linkURL = "https://bgm.tv"
+        #expect(closedState.confirmLink(text: text, liveSelection: range, isComposing: true) == nil)
+
+        // 已处于手动模式时开始组字，各项操作也不得改写状态
+        let openState = ComposerFormatterState()
+        #expect(openState.toggleManualMode(text: text, liveSelection: range) == .focusAndCollapse(to: 5))
+        #expect(openState.isVisible)
+        #expect(openState.isManualOpen)
+        #expect(openState.savedSelection == range)
+
+        #expect(
+            openState.toggleManualMode(
+                text: text,
+                liveSelection: NSRange(location: 5, length: 0),
+                isComposing: true
+            ) == nil
+        )
+        #expect(openState.isVisible)
+        #expect(openState.isManualOpen)
+        #expect(
+            openState.applyFormat(
+                .bold,
+                text: text,
+                liveSelection: NSRange(location: 5, length: 0),
+                isComposing: true
+            ) == nil
+        )
+        #expect(
+            !openState.enterLinkMode(
+                text: text,
+                liveSelection: NSRange(location: 5, length: 0),
+                isComposing: true
+            )
+        )
+        #expect(openState.savedSelection == range)
+
+        // 已处于链接模式时组字，确认链接同样安全返回 nil 且不关闭链接栏
+        #expect(openState.enterLinkMode(text: text, liveSelection: range))
+        openState.linkURL = "https://bgm.tv"
+        #expect(openState.confirmLink(text: text, liveSelection: range, isComposing: true) == nil)
+        #expect(openState.isLinkMode)
+        #expect(openState.isVisible)
     }
 
     @Test("Aa 手动模式有选区时折叠光标收系统菜单但保留选区继续叠加格式")
@@ -231,6 +287,53 @@ struct ComposerStateTests {
         #expect(controller.currentSelection == NSRange(location: formatted.utf16.count, length: 0))
     }
 
+    @Test("ChatInputController 组字期间不调用 unmarkText 或覆盖候选，且保留实时同步发送键文本")
+    func inputControllerProtectsMarkedTextWhileSyncingDraft() throws {
+        let controller = ChatInputController()
+        let textView = ComposerUITextView()
+        controller.attach(textView)
+
+        var syncedDraft = ""
+        let binding = Binding(get: { syncedDraft }, set: { syncedDraft = $0 })
+        let inputView = ChatInputTextView(text: binding, isEnabled: true, maxLines: 5, controller: controller)
+        let coordinator = inputView.makeCoordinator()
+        textView.delegate = coordinator
+
+        textView.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        try #require(textView.markedTextRange != nil)
+        #expect(controller.isComposing)
+
+        // 实时同步 marked text，保证发送键在组字期间即可点亮
+        coordinator.textViewDidChange(textView)
+        #expect(syncedDraft == "nihao")
+
+        // applyEdit 与 setSelection 均须安全拒绝，不得 unmarkText 或覆盖候选
+        let editApplied = controller.applyEdit(
+            text: "[b]nihao[/b]",
+            selection: NSRange(location: 3, length: 5),
+            focus: false
+        )
+        #expect(!editApplied)
+        #expect(textView.markedTextRange != nil)
+        #expect(textView.text == "nihao")
+
+        let selectionApplied = controller.setSelection(NSRange(location: 0, length: 0), focus: false)
+        #expect(!selectionApplied)
+        #expect(textView.markedTextRange != nil)
+
+        // 提交候选后恢复正常改写
+        textView.unmarkText()
+        #expect(!controller.isComposing)
+        let committedEdit = controller.applyEdit(
+            text: "[b]nihao[/b]",
+            selection: NSRange(location: 3, length: 5),
+            focus: false
+        )
+        #expect(committedEdit)
+        #expect(textView.text == "[b]nihao[/b]")
+        #expect(controller.currentSelection == NSRange(location: 3, length: 5))
+    }
+
     // MARK: - 本机布局设置
 
     @Test("输入栏布局设置默认为双行并归一化非法值")
@@ -274,6 +377,19 @@ struct ComposerStateTests {
         #expect(toggled.text == "这句话里有[mask]剧透[/mask]内容")
         #expect(state.activeTags == [.mask])
         #expect(state.previewHighlightRange == (toggled.text as NSString).range(of: "剧透"))
+
+        // 链接预览态不叠加主输入框蓝色高亮，直接展示 URL 输入栏
+        let linkState = ComposerFormatterState()
+        linkState.configurePreview(
+            text: sample,
+            selection: selection,
+            manualOpen: true,
+            linkURL: ComposerPreviewLaunch.sampleLinkURL
+        )
+        #expect(linkState.isVisible)
+        #expect(linkState.isLinkMode)
+        #expect(linkState.linkURL == ComposerPreviewLaunch.sampleLinkURL)
+        #expect(linkState.previewHighlightRange == nil)
     }
     #endif
 }

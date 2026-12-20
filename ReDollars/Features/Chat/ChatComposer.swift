@@ -230,9 +230,10 @@ struct ChatComposer: View {
                 rowActionButton(
                     systemImage: "face.smiling",
                     label: "表情",
-                    isActive: showSmilies,
-                    action: toggleSmileyPanel
-                )
+                    isActive: showSmilies
+                ) {
+                    toggleSmileyPanel()
+                }
                 rowActionButton(
                     systemImage: "photo.on.rectangle",
                     label: "媒体",
@@ -243,9 +244,10 @@ struct ChatComposer: View {
                 rowActionButton(
                     systemImage: "mic",
                     label: "语音",
-                    isDisabled: isSending,
-                    action: startVoiceRecording
-                )
+                    isDisabled: isSending
+                ) {
+                    startVoiceRecording()
+                }
                 rowActionButton(
                     systemImage: "folder",
                     label: "文件",
@@ -381,10 +383,10 @@ struct ChatComposer: View {
             formatter: formatter,
             isLinkFieldFocused: $isLinkFieldFocused,
             isDisabled: isFormattingDisabled,
-            onApplyTag: applyFormatTag,
-            onEnterLinkMode: enterLinkMode,
-            onCancelLink: cancelLinkMode,
-            onConfirmLink: confirmLinkMode
+            onApplyTag: { applyFormatTag($0) },
+            onEnterLinkMode: { enterLinkMode() },
+            onCancelLink: { cancelLinkMode() },
+            onConfirmLink: { confirmLinkMode() }
         )
     }
 
@@ -433,7 +435,46 @@ struct ChatComposer: View {
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
-    // MARK: - 格式栏动作
+    // MARK: - 表情与发送键
+
+    /// 表情键（单行双键之左）：开关表情面板。开面板先收键盘（二者互斥，对照 Android）。
+    ///
+    /// ⚠️ 两个按钮都**常驻**（不随 canSend 增删）—— 结构标识稳定，不会连带重建
+    /// 紧邻的输入框（否则输入法里尚未上屏的文字直接丢失，历史教训见 git blame）。
+    private var smileyButton: some View {
+        Button(action: toggleSmileyPanel) {
+            Image(systemName: "face.smiling")
+                .font(.system(size: 20))
+                .foregroundStyle(showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 发送键：无内容时灰色禁用，有内容点亮。
+    private var sendButton: some View {
+        Button {
+            let outgoing = text
+            text = ""
+            onSend(outgoing)
+        } label: {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: layoutMode.isTwoRow ? 30 : 28))
+                .foregroundStyle(
+                    AnyShapeStyle(.white),
+                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)
+                )
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(!canSend || isSending)
+        .animation(.snappy(duration: 0.2), value: canSend)
+        .accessibilityLabel("发送")
+    }
+}
+
+// MARK: - 格式栏动作
+
+extension ChatComposer {
 
     private var currentLiveSelection: NSRange {
         if inputController.textView != nil {
@@ -443,13 +484,20 @@ struct ChatComposer: View {
     }
 
     private func toggleManualFormatter() {
-        guard !isFormattingDisabled else { return }
+        let composing = inputController.isComposing
+        guard !isFormattingDisabled, !composing else { return }
         showSmilies = false
         let currentText = text
         let liveSelection = formatter.previewHighlightRange != nil
             ? NSRange(location: currentText.utf16.count, length: 0)
             : currentLiveSelection
-        let effect = formatter.toggleManualMode(text: currentText, liveSelection: liveSelection)
+        guard let effect = formatter.toggleManualMode(
+            text: currentText,
+            liveSelection: liveSelection,
+            isComposing: composing
+        ) else {
+            return
+        }
         switch effect {
         case .focusAndCollapse(let offset):
             inputController.setSelection(NSRange(location: offset, length: 0), focus: true)
@@ -459,24 +507,38 @@ struct ChatComposer: View {
     }
 
     private func applyFormatTag(_ tag: BBCodeFormatTag) {
-        guard !isFormattingDisabled else { return }
+        let composing = inputController.isComposing
+        guard !isFormattingDisabled, !composing else { return }
         let keepPreviewUnfocused = formatter.previewHighlightRange != nil && !inputController.isFocused
         let liveSelection = currentLiveSelection
-        guard let effect = formatter.applyFormat(tag, text: text, liveSelection: liveSelection) else {
+        guard let effect = formatter.applyFormat(
+            tag,
+            text: text,
+            liveSelection: liveSelection,
+            isComposing: composing
+        ) else {
+            return
+        }
+        if inputController.textView != nil,
+           !inputController.applyEdit(
+            text: effect.text,
+            selection: effect.editorSelection,
+            focus: !keepPreviewUnfocused
+           ) {
             return
         }
         lastEditorSyncedText = effect.text
         text = effect.text
-        inputController.applyEdit(
-            text: effect.text,
-            selection: effect.editorSelection,
-            focus: !keepPreviewUnfocused
-        )
     }
 
     private func enterLinkMode() {
-        guard !isFormattingDisabled else { return }
-        _ = formatter.enterLinkMode(text: text, liveSelection: currentLiveSelection)
+        let composing = inputController.isComposing
+        guard !isFormattingDisabled, !composing else { return }
+        _ = formatter.enterLinkMode(
+            text: text,
+            liveSelection: currentLiveSelection,
+            isComposing: composing
+        )
     }
 
     private func cancelLinkMode() {
@@ -492,21 +554,30 @@ struct ChatComposer: View {
     }
 
     private func confirmLinkMode() {
+        let composing = inputController.isComposing
+        guard !isFormattingDisabled, !composing else { return }
         let keepPreviewUnfocused = formatter.previewHighlightRange != nil && !inputController.isFocused
         isLinkFieldFocused = false
-        guard let effect = formatter.confirmLink(text: text, liveSelection: currentLiveSelection) else {
+        guard let effect = formatter.confirmLink(
+            text: text,
+            liveSelection: currentLiveSelection,
+            isComposing: composing
+        ) else {
             if !keepPreviewUnfocused {
                 inputController.focus()
             }
             return
         }
-        lastEditorSyncedText = effect.text
-        text = effect.text
-        inputController.applyEdit(
+        if inputController.textView != nil,
+           !inputController.applyEdit(
             text: effect.text,
             selection: effect.editorSelection,
             focus: !keepPreviewUnfocused
-        )
+           ) {
+            return
+        }
+        lastEditorSyncedText = effect.text
+        text = effect.text
     }
 
     private func toggleSmileyPanel() {
@@ -532,7 +603,11 @@ struct ChatComposer: View {
         }
     }
 
-    // MARK: - 上下文与提及条
+}
+
+// MARK: - 上下文与提及条
+
+extension ChatComposer {
 
     /// 回复 / 编辑上下文条：细竖线 + 一行说明 + 关闭，**套浮动玻璃底**——
     /// 条悬浮在消息列表上方，透明底会跟身后消息糊在一起（用户实测不好看）。
@@ -613,7 +688,11 @@ struct ChatComposer: View {
         onPickMention(user)
     }
 
-    // MARK: - 语音录制
+}
+
+// MARK: - 语音录制与附件上传
+
+extension ChatComposer {
 
     /// 录音条：红点 + 计时 + 暂停/继续 + 取消（✕）+ 停止（■，转草稿预览）。
     private var recordingBar: some View {
@@ -815,41 +894,5 @@ struct ChatComposer: View {
             try? await Task.sleep(for: .seconds(2))
             withAnimation { uploadStatus = nil }
         }
-    }
-
-    // MARK: - 表情与发送键
-
-    /// 表情键（单行双键之左）：开关表情面板。开面板先收键盘（二者互斥，对照 Android）。
-    ///
-    /// ⚠️ 两个按钮都**常驻**（不随 canSend 增删）—— 结构标识稳定，不会连带重建
-    /// 紧邻的输入框（否则输入法里尚未上屏的文字直接丢失，历史教训见 git blame）。
-    private var smileyButton: some View {
-        Button(action: toggleSmileyPanel) {
-            Image(systemName: "face.smiling")
-                .font(.system(size: 20))
-                .foregroundStyle(showSmilies ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    /// 发送键：无内容时灰色禁用，有内容点亮。
-    private var sendButton: some View {
-        Button {
-            let outgoing = text
-            text = ""
-            onSend(outgoing)
-        } label: {
-            Image(systemName: "arrow.up.circle.fill")
-                .font(.system(size: layoutMode.isTwoRow ? 30 : 28))
-                .foregroundStyle(
-                    AnyShapeStyle(.white),
-                    canSend ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary)
-                )
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .disabled(!canSend || isSending)
-        .animation(.snappy(duration: 0.2), value: canSend)
-        .accessibilityLabel("发送")
     }
 }

@@ -110,7 +110,9 @@ struct InlineFormatterBar: View {
                 .autocorrectionDisabled()
                 .submitLabel(.done)
                 .focused(isLinkFieldFocused)
-                .onSubmit(onConfirmLink)
+                .onSubmit {
+                    onConfirmLink()
+                }
                 .onKeyPress(.escape) {
                     onCancelLink()
                     return .handled

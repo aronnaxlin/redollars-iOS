@@ -207,7 +207,9 @@ struct BBCodeFormatterTests {
         #expect(boldEmoji.text == "A[b]😀🎉[/b]B")
         #expect(boldEmoji.selection == NSRange(location: 4, length: 4))
 
-        let unwrapped = try #require(BBCodeFormatter.toggleTag(.bold, in: boldEmoji.text, selection: boldEmoji.selection))
+        let unwrapped = try #require(
+            BBCodeFormatter.toggleTag(.bold, in: boldEmoji.text, selection: boldEmoji.selection)
+        )
         #expect(unwrapped.text == emojiText)
         #expect(unwrapped.selection == emojiRange)
     }
