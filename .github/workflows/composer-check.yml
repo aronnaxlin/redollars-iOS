@@ -1,0 +1,109 @@
+name: Composer Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/ios-inline-composer]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: composer-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select an available iPhone and start booting
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          xcodebuild -version
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          versions = sorted((r for r in devices if ".iOS-" in r),
+                            key=lambda r: tuple(map(int, r.split(".iOS-")[-1].split("-"))), reverse=True)
+          phone = next(d for r in versions for d in devices[r] if d["name"].startswith("iPhone"))
+          print(phone["name"], file=sys.stderr)
+          print(phone["udid"])
+          ')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen swiftlint
+          xcodegen generate
+
+      - name: Build the app and unit tests
+        id: build
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing -project ReDollars.xcodeproj -scheme ReDollars \
+            -configuration Debug -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee evidence/build.log | tail -100
+
+      - name: Capture the composer in idle, formatted and link states
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$UDID" -b
+          APP=build/Build/Products/Debug-iphonesimulator/ReDollars.app
+          ID=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          xcrun simctl install "$UDID" "$APP"
+          for state in idle formatted link; do
+            xcrun simctl launch --terminate-running-process "$UDID" "$ID" -ComposerPreview "$state"
+            sleep 6
+            xcrun simctl io "$UDID" screenshot "evidence/$state.png"
+            test -s "evidence/$state.png"
+            xcrun simctl terminate "$UDID" "$ID"
+          done
+          if cmp -s evidence/idle.png evidence/formatted.png || cmp -s evidence/formatted.png evidence/link.png; then
+            echo "::error::Composer screenshots are identical"
+            exit 1
+          fi
+
+      - name: Run all unit tests on the booted simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project ReDollars.xcodeproj -scheme ReDollars \
+            -configuration Debug -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath build -parallel-testing-enabled NO \
+            -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee evidence/tests.log | tail -100
+
+      - name: Check Swift style
+        if: ${{ !cancelled() }}
+        run: |
+          set -eo pipefail
+          swiftlint --strict --reporter github-actions-logging | tee evidence/lint.log
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          mkdir -p evidence
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path TestResults.xcresult > evidence/summary.json || true
+          fi
+          if [ -n "${UDID:-}" ]; then
+            xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+              --predicate 'process == "ReDollars" AND (messageType == error OR messageType == fault)' \
+              > evidence/app-errors.log || true
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: composer-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error

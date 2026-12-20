@@ -37,6 +37,88 @@ struct MentionInsertion: Equatable {
     let username: String
 }
 
+/// 命令式控制 `UITextView` 的桥接句柄（焦点、选区、格式改写）。
+@MainActor
+final class ChatInputController {
+    weak var textView: UITextView?
+    /// 正在由格式栏执行程序改写时置真，防止 `UITextViewDelegate` 同步回调误清状态。
+    private(set) var isApplyingProgrammaticEdit = false
+
+    var currentText: String { textView?.text ?? "" }
+
+    var currentSelection: NSRange {
+        guard let textView else { return NSRange(location: 0, length: 0) }
+        return Self.clampedRange(textView.selectedRange, utf16Length: textView.text.utf16.count)
+    }
+
+    var isFocused: Bool { textView?.isFirstResponder ?? false }
+    var isComposing: Bool { textView?.markedTextRange != nil }
+
+    func attach(_ textView: UITextView) {
+        self.textView = textView
+    }
+
+    func focus() {
+        textView?.becomeFirstResponder()
+    }
+
+    func resignFocus() {
+        textView?.resignFirstResponder()
+    }
+
+    func applyEdit(text: String, selection: NSRange, focus: Bool) {
+        guard let textView else { return }
+        isApplyingProgrammaticEdit = true
+        defer { isApplyingProgrammaticEdit = false }
+
+        if textView.markedTextRange != nil {
+            textView.unmarkText()
+        }
+        textView.text = text
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.textColor = .label
+
+        let clamped = Self.clampedRange(selection, utf16Length: text.utf16.count)
+        if focus, !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        }
+        textView.selectedRange = clamped
+        textView.scrollRangeToVisible(clamped)
+    }
+
+    func setSelection(_ range: NSRange, focus: Bool = false) {
+        guard let textView else { return }
+        isApplyingProgrammaticEdit = true
+        defer { isApplyingProgrammaticEdit = false }
+
+        let clamped = Self.clampedRange(range, utf16Length: textView.text.utf16.count)
+        if focus, !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        }
+        textView.selectedRange = clamped
+        textView.scrollRangeToVisible(clamped)
+    }
+
+    private static func clampedRange(_ range: NSRange, utf16Length: Int) -> NSRange {
+        guard range.location != NSNotFound, range.location >= 0 else {
+            return NSRange(location: utf16Length, length: 0)
+        }
+        let loc = min(range.location, utf16Length)
+        let len = max(0, min(range.length, utf16Length - loc))
+        return NSRange(location: loc, length: len)
+    }
+}
+
+/// 捕获用户点击输入框本身的手势，用于退出 `Aa` 保留选区态。
+final class ComposerUITextView: UITextView {
+    var onTouchBegan: (() -> Void)?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        onTouchBegan?()
+        super.touchesBegan(touches, with: event)
+    }
+}
+
 struct ChatInputTextView: UIViewRepresentable {
 
     @Binding var text: String
@@ -44,15 +126,30 @@ struct ChatInputTextView: UIViewRepresentable {
     let isEnabled: Bool
     /// 超过这个行数就在内部滚动，不再长高。
     let maxLines: Int
+    /// 可选命令控制器（供内联格式栏读写选区与焦点）。
+    var controller: ChatInputController?
     /// 光标处的 `@query`（无则 nil）。@ 提及自动补全的输入信号。
     var onMentionQueryChange: (String?) -> Void = { _ in }
     /// 待插入的补全（token 变化即把光标处 `@query` 替换成 `@username `）。
-    var mentionInsertion: MentionInsertion? = nil
+    var mentionInsertion: MentionInsertion?
+    /// 选区变化回调（仅在非 SwiftUI 更新/非程序改写期间触发）。
+    var onSelectionChange: (_ text: String, _ selection: NSRange, _ isFocused: Bool, _ isComposing: Bool) -> Void = {
+        _, _, _, _ in
+    }
+    /// 用户主动编辑文本回调。
+    var onUserTextChange: (_ text: String, _ selection: NSRange) -> Void = { _, _ in }
+    /// 失焦回调。
+    var onEndEditing: () -> Void = {}
+    /// 用户触摸输入框回调。
+    var onTouchInEditor: () -> Void = {}
+    /// 仅 DEBUG 预览使用的静态选区高亮（生产态为 `nil`）。
+    var previewHighlightRange: NSRange?
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+    func makeUIView(context: Context) -> ComposerUITextView {
+        let view = ComposerUITextView()
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
+        view.textColor = .label
         view.adjustsFontForContentSizeCategory = true
         // 胶囊背景由外层 floatingSurface 画，这里必须透明
         view.backgroundColor = .clear
@@ -64,16 +161,24 @@ struct ChatInputTextView: UIViewRepresentable {
         // 因此**不需要**根据内容开关它（开关会在布局中途改变视图状态，反而引入抖动）。
         view.isScrollEnabled = true
         view.showsVerticalScrollIndicator = false
+        view.onTouchBegan = { [weak coordinator = context.coordinator] in
+            coordinator?.handleTouchBegan()
+        }
+        controller?.attach(view)
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: ComposerUITextView, context: Context) {
         // Coordinator 持有的是值类型副本，每次更新都要换成最新的
         context.coordinator.parent = self
+        controller?.attach(view)
+
+        context.coordinator.isUpdatingFromSwiftUI = true
+        defer { context.coordinator.isUpdatingFromSwiftUI = false }
 
         // ⚠️ 组字期间绝不回写 —— 会打断输入法
-        if view.markedTextRange == nil, view.text != text {
-            view.text = text
+        if view.markedTextRange == nil {
+            syncText(on: view, coordinator: context.coordinator)
         }
 
         if view.isEditable != isEnabled {
@@ -88,13 +193,55 @@ struct ChatInputTextView: UIViewRepresentable {
         }
     }
 
+    private func syncText(on view: ComposerUITextView, coordinator: Coordinator) {
+        if let highlight = previewHighlightRange,
+           !view.isFirstResponder,
+           highlight.location != NSNotFound,
+           highlight.location >= 0,
+           highlight.length > 0,
+           highlight.location <= text.utf16.count,
+           highlight.length <= text.utf16.count - highlight.location {
+            let key = PreviewHighlightKey(text: text, range: highlight)
+            guard coordinator.lastPreviewHighlightKey != key else { return }
+            coordinator.lastPreviewHighlightKey = key
+
+            let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+            let baseAttributes: [NSAttributedString.Key: Any] = [
+                .font: bodyFont,
+                .foregroundColor: UIColor.label
+            ]
+            let attributed = NSMutableAttributedString(string: text, attributes: baseAttributes)
+            attributed.addAttribute(
+                .backgroundColor,
+                value: UIColor.tintColor.withAlphaComponent(0.24),
+                range: highlight
+            )
+            view.attributedText = attributed
+            view.selectedRange = highlight
+            view.typingAttributes = baseAttributes
+            return
+        }
+
+        if coordinator.lastPreviewHighlightKey != nil {
+            coordinator.lastPreviewHighlightKey = nil
+            view.text = text
+            view.font = .preferredFont(forTextStyle: .body)
+            view.textColor = .label
+            return
+        }
+
+        if view.text != text {
+            view.text = text
+        }
+    }
+
     /// 由 SwiftUI 带着建议宽度来问高度。内容不超 `maxLines` 时贴合内容，超了就钳住。
     func sizeThatFits(
         _ proposal: ProposedViewSize,
-        uiView: UITextView,
+        uiView: ComposerUITextView,
         context: Context
     ) -> CGSize? {
-        guard let font = uiView.font else { return nil }
+        let font = uiView.font ?? UIFont.preferredFont(forTextStyle: .body)
         let width = proposal.width ?? uiView.bounds.width
         guard width > 0 else { return nil }
 
@@ -113,12 +260,20 @@ struct ChatInputTextView: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
+    struct PreviewHighlightKey: Equatable {
+        let text: String
+        let range: NSRange
+    }
+
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
 
         var parent: ChatInputTextView
         /// 上一次应用过的插入 token（防重复应用）。
         var lastInsertionToken = 0
+        /// SwiftUI `updateUIView` 期间屏蔽重入 delegate 回调，避免修改 state 告警。
+        var isUpdatingFromSwiftUI = false
+        var lastPreviewHighlightKey: PreviewHighlightKey?
         /// 上次检测到的光标处 `@query` 的完整 range（含 `@`），插入时据此替换。
         private var mentionRange: NSRange?
 
@@ -130,24 +285,57 @@ struct ChatInputTextView: UIViewRepresentable {
             self.parent = parent
         }
 
+        private var isSuppressingCallbacks: Bool {
+            isUpdatingFromSwiftUI || (parent.controller?.isApplyingProgrammaticEdit == true)
+        }
+
+        func handleTouchBegan() {
+            parent.onTouchInEditor()
+        }
+
         func textViewDidChange(_ textView: UITextView) {
+            guard !isSuppressingCallbacks else { return }
+            let current = textView.text ?? ""
             // ⚠️ 这里**故意不判** `markedTextRange`：
             // 组字中的文本也要同步给绑定，发送键才会即时出现（Telegram 的行为）。
-            parent.text = textView.text
+            parent.text = current
+            parent.onUserTextChange(current, textView.selectedRange)
             // 内容超过上限后靠内部滚动，光标可能跑到可视区外，主动跟过去
             textView.scrollRangeToVisible(textView.selectedRange)
             reportMention(textView)
+            reportSelection(textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isSuppressingCallbacks else { return }
             reportMention(textView)
+            reportSelection(textView)
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            guard !isSuppressingCallbacks else { return }
+            reportSelection(textView)
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            guard !isSuppressingCallbacks else { return }
+            parent.onEndEditing()
+        }
+
+        private func reportSelection(_ textView: UITextView) {
+            let current = textView.text ?? ""
+            parent.onSelectionChange(
+                current,
+                textView.selectedRange,
+                textView.isFirstResponder,
+                textView.markedTextRange != nil
+            )
         }
 
         // MARK: @ 提及
 
         /// 计算光标处的 `@query` 并上报（组字中 / 非折叠选区 / 无匹配 → nil）。
         private func reportMention(_ textView: UITextView) {
-            defer { }
             // 组字期间不检测（marked text 未定，位置会乱跳）。
             guard textView.markedTextRange == nil else {
                 clearMention()
@@ -155,7 +343,7 @@ struct ChatInputTextView: UIViewRepresentable {
             }
             let sel = textView.selectedRange
             guard sel.length == 0 else { clearMention(); return }
-            let ns = textView.text as NSString
+            let ns = (textView.text ?? "") as NSString
             guard sel.location <= ns.length else { clearMention(); return }
             let prefix = ns.substring(to: sel.location)
             guard let regex = Self.mentionRegex,
@@ -179,7 +367,7 @@ struct ChatInputTextView: UIViewRepresentable {
         /// 把光标处的 `@query` 替换成 `@username `，光标落到其后。
         func applyMention(_ username: String, to textView: UITextView) {
             guard !username.isEmpty else { return }
-            let ns = textView.text as NSString
+            let ns = (textView.text ?? "") as NSString
             let range = mentionRange ?? textView.selectedRange   // 兜底：无检测则插在光标处
             guard range.location + range.length <= ns.length else { return }
             let insert = "@\(username) "
