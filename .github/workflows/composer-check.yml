@@ -3,7 +3,7 @@ name: Composer Check
 on:
   workflow_dispatch:
   push:
-    branches: [feat/ios-inline-composer, ci/composer-keyboard-check]
+    branches: [feat/ios-inline-composer]
 
 permissions:
   contents: read
