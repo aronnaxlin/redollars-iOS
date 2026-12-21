@@ -347,6 +347,7 @@ struct ChatComposer: View {
             isEnabled: !isSending,
             maxLines: 5,
             controller: inputController,
+            suppressesSystemEditMenu: formatter.isManualOpen,
             onMentionQueryChange: { onMentionQuery($0) },
             mentionInsertion: mentionInsertion,
             onSelectionChange: { currentText, selection, isFocused, isComposing in

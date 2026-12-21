@@ -334,6 +334,29 @@ struct ComposerStateTests {
         #expect(controller.currentSelection == NSRange(location: 3, length: 5))
     }
 
+    @Test("Aa 模式隐藏系统菜单，退出后恢复默认菜单并保留选区")
+    func editMenuFollowsManualFormattingMode() throws {
+        let textView = ComposerUITextView()
+        textView.text = "选中文字"
+        let selection = NSRange(location: 0, length: 2)
+        textView.selectedRange = selection
+
+        let input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        let coordinator = input.makeCoordinator()
+        let actions = [UIAction(title: "拷贝") { _ in }]
+        #expect(coordinator.textView(textView, editMenuForTextIn: selection, suggestedActions: actions) == nil)
+
+        coordinator.parent.suppressesSystemEditMenu = true
+        let menu = try #require(
+            coordinator.textView(textView, editMenuForTextIn: selection, suggestedActions: actions)
+        )
+        #expect(menu.children.isEmpty)
+        #expect(textView.selectedRange == selection)
+
+        coordinator.parent.suppressesSystemEditMenu = false
+        #expect(coordinator.textView(textView, editMenuForTextIn: selection, suggestedActions: actions) == nil)
+    }
+
     // MARK: - 本机布局设置
 
     @Test("输入栏布局设置默认为双行并归一化非法值")
