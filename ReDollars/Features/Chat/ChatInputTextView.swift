@@ -130,7 +130,6 @@ struct ChatInputTextView: UIViewRepresentable {
     let maxLines: Int
     /// 可选命令控制器（供内联格式栏读写选区与焦点）。
     var controller: ChatInputController?
-    var suppressesSystemEditMenu = false
     /// 光标处的 `@query`（无则 nil）。@ 提及自动补全的输入信号。
     var onMentionQueryChange: (String?) -> Void = { _ in }
     /// 待插入的补全（token 变化即把光标处 `@query` 替换成 `@username `）。
@@ -172,19 +171,12 @@ struct ChatInputTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ComposerUITextView, context: Context) {
-        let shouldDismissMenu = suppressesSystemEditMenu && !context.coordinator.parent.suppressesSystemEditMenu
         // Coordinator 持有的是值类型副本，每次更新都要换成最新的
         context.coordinator.parent = self
         controller?.attach(view)
 
         context.coordinator.isUpdatingFromSwiftUI = true
         defer { context.coordinator.isUpdatingFromSwiftUI = false }
-
-        if shouldDismissMenu {
-            for case let interaction as UIEditMenuInteraction in view.interactions {
-                interaction.dismissMenu()
-            }
-        }
 
         // ⚠️ 组字期间绝不回写 —— 会打断输入法
         if view.markedTextRange == nil {
@@ -321,7 +313,7 @@ struct ChatInputTextView: UIViewRepresentable {
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            parent.suppressesSystemEditMenu ? UIMenu(children: []) : nil
+            UIMenu(children: [])
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
