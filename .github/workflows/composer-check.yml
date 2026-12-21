@@ -3,7 +3,7 @@ name: Composer Check
 on:
   workflow_dispatch:
   push:
-    branches: [feat/ios-inline-composer]
+    branches: [feat/ios-inline-composer, ci/composer-keyboard-check]
 
 permissions:
   contents: read
@@ -102,6 +102,7 @@ jobs:
           mkdir -p evidence
           if [ -d TestResults.xcresult ]; then
             xcrun xcresulttool get test-results summary --path TestResults.xcresult > evidence/summary.json || true
+            xcrun xcresulttool export attachments --path TestResults.xcresult --output-path evidence/attachments || true
           fi
           if [ -n "${UDID:-}" ]; then
             xcrun simctl spawn "$UDID" log show --last 15m --style compact \
@@ -116,5 +117,6 @@ jobs:
           path: |
             evidence/*.log
             evidence/summary.json
+            evidence/attachments/
           retention-days: 7
           if-no-files-found: error

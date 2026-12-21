@@ -128,11 +128,9 @@ struct ChatComposer: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        // 回复 / 编辑 / 格式栏进出用动画。
+        // 回复 / 编辑提示进出用动画。
         .animation(.snappy(duration: 0.22), value: replyTarget?.id.value)
         .animation(.snappy(duration: 0.22), value: isEditing)
-        .animation(.snappy(duration: 0.2), value: formatter.isVisible)
-        .animation(.snappy(duration: 0.18), value: formatter.isLinkMode)
         .animation(.snappy(duration: 0.25), value: showSmilies)
         .animation(.snappy(duration: 0.2), value: mentionCandidates.map(\.id))
         // 键盘弹出 → 仅收表情面板；内联格式栏不收起（PR #13 要求）。
@@ -263,11 +261,14 @@ struct ChatComposer: View {
             .padding(.bottom, 6)
         }
         .floatingSurface(in: .rect(cornerRadius: 22, style: .continuous))
+        .animation(.snappy(duration: 0.2), value: formatter.isVisible)
+        .animation(.snappy(duration: 0.18), value: formatter.isLinkMode)
     }
 
     // MARK: - 经典单行输入栏
 
     private var singleRowComposer: some View {
+        // 格式栏向上占位，输入框底部跟随键盘安全区。键盘上方多留空间给选区手柄。
         VStack(spacing: 6) {
             if formatter.isVisible {
                 formatterBarView
@@ -275,7 +276,6 @@ struct ChatComposer: View {
                     .padding(.vertical, 4)
                     .floatingSurface(in: .rect(cornerRadius: 18, style: .continuous))
                     .padding(.horizontal, 2)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             FloatingGroup(spacing: 8) {
@@ -335,6 +335,7 @@ struct ChatComposer: View {
                 }
             }
         }
+        .padding(.bottom, showSmilies ? 0 : 8)
     }
 
     // MARK: - 共享输入控件与格式栏

@@ -6,6 +6,7 @@ enum ComposerPreviewMode: String, Equatable, Sendable {
     case idle
     case formatted
     case link
+    case singleRowKeyboard = "keyboard"
 }
 
 /// 启动参数与固定示例文案（纯逻辑，可直接单元测试）。
@@ -61,6 +62,8 @@ struct ComposerPreviewScreen: View {
         switch mode {
         case .idle:
             _text = State(initialValue: "")
+        case .singleRowKeyboard:
+            _text = State(initialValue: "hello world")
         case .formatted:
             let sample = ComposerPreviewLaunch.formattedSampleText
             let range = ComposerPreviewLaunch.formattedSampleSelection()
@@ -100,7 +103,7 @@ struct ComposerPreviewScreen: View {
                     mentionCandidates: [],
                     onMentionQuery: { _ in },
                     onPickMention: { _ in },
-                    layoutOverride: .double,
+                    layoutOverride: mode == .singleRowKeyboard ? .single : .double,
                     externalFormatter: formatter
                 )
             }
