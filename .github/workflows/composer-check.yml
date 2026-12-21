@@ -31,6 +31,7 @@ jobs:
           xcodebuild -version
           brew install xcodegen swiftlint
           xcodegen generate
+          grep -F 'ReDollarsUITests.xctest' ReDollars.xcodeproj/xcshareddata/xcschemes/ReDollars.xcscheme
 
       - name: Boot an available iPhone before building
         timeout-minutes: 5
@@ -80,7 +81,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Run all unit tests on the booted simulator
+      - name: Run unit and UI tests on the booted simulator
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
@@ -89,6 +90,8 @@ jobs:
             -derivedDataPath build -parallel-testing-enabled NO \
             -resultBundlePath TestResults.xcresult CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee evidence/tests.log | tail -100
+          grep -F 'Composer gap before/after selection:' evidence/tests.log
+          grep -F 'Composer bottom before/after selection:' evidence/tests.log
 
       - name: Check Swift style
         if: ${{ !cancelled() }}
