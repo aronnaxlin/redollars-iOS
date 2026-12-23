@@ -241,28 +241,50 @@ final class SmileyAttachment: NSTextAttachment {
 }
 
 /// 文本测量：与 `TextKitView` **完全同配置**的 TextKit1 栈。
-/// 「测高 == 渲染」的唯一保证就是这里和视图侧的参数逐项一致，改动必须两边同步。
+/// 「测高 == 渲染」的唯一保证就是这里和视图侧共用 `makeStack()`，改动必须走这一处。
 enum TextMeasure {
 
-    /// 在 `maxWidth` 约束下排版，返回实际使用尺寸（向上取整）。
-    static func size(_ attributed: NSAttributedString, maxWidth: CGFloat) -> CGSize {
-        let storage = NSTextStorage(attributedString: attributed)
+    struct Stack {
+        let storage: NSTextStorage
+        let layoutManager: NSLayoutManager
+        let container: NSTextContainer
+    }
+
+    /// 与 `TextKitView` 共用的 TextKit1 栈。
+    ///
+    /// ⚠️ 必须先建空 `NSTextStorage`、挂上 layout manager，再写入 attributed string。
+    /// 若先 `NSTextStorage(attributedString:)` 再挂 manager，CJK 正文会按更矮的行高测出来，
+    /// 而 `TextKitView` 仍按较高行高绘制 —— 长消息末行会被气泡裁掉。
+    static func makeStack() -> Stack {
+        let storage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         layoutManager.usesFontLeading = false
-        let container = NSTextContainer(size: CGSize(width: maxWidth, height: .greatestFiniteMagnitude))
+        let container = NSTextContainer()
         container.lineFragmentPadding = 0
         container.maximumNumberOfLines = 0
         container.lineBreakMode = .byWordWrapping
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-        layoutManager.ensureLayout(for: container)
-        let used = layoutManager.usedRect(for: container)
-        // ⚠️ 高度取 `usedRect` 与**字形实包围盒** `boundingRect` 的较大者：
+        return Stack(storage: storage, layoutManager: layoutManager, container: container)
+    }
+
+    /// 在 `maxWidth` 约束下排版，返回实际使用尺寸（向上取整）。
+    static func size(_ attributed: NSAttributedString, maxWidth: CGFloat) -> CGSize {
+        let stack = makeStack()
+        stack.container.size = CGSize(width: maxWidth, height: .greatestFiniteMagnitude)
+        stack.storage.setAttributedString(attributed)
+        stack.layoutManager.ensureLayout(for: stack.container)
+        let used = stack.layoutManager.usedRect(for: stack.container)
+        // ⚠️ 高度取 `usedRect`、字形实包围盒、以及逐行片段底的较大者：
         // `usedRect` 是行片段的并集，某些字体最后一行的**下伸部（descender）会溢出行片段**，
         // 只按 usedRect 高会把最后一行裁掉一点点（真机实测）。boundingRect 含真实字形范围。
-        let glyphRange = layoutManager.glyphRange(for: container)
-        let bounds = layoutManager.boundingRect(forGlyphRange: glyphRange, in: container)
-        let height = max(used.maxY, bounds.maxY)
+        let glyphRange = stack.layoutManager.glyphRange(for: stack.container)
+        let bounds = stack.layoutManager.boundingRect(forGlyphRange: glyphRange, in: stack.container)
+        var fragmentBottom: CGFloat = 0
+        stack.layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { lineRect, usedRect, _, _, _ in
+            fragmentBottom = max(fragmentBottom, lineRect.maxY, usedRect.maxY)
+        }
+        let height = max(used.maxY, bounds.maxY, fragmentBottom)
         return CGSize(width: ceil(max(used.width, bounds.maxX)), height: ceil(height))
     }
 
