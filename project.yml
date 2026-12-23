@@ -16,8 +16,8 @@ settings:
 
 packages:
   MelismaKit:
-    url: https://github.com/kmgcc/melismakit-ios
-    revision: 045a0a264cb26c2301bb587044d47a17d1e39a98
+    url: https://github.com/kmgcc/melismakit
+    from: 1.2.0
 
 targets:
   ReDollars:
@@ -28,7 +28,7 @@ targets:
         excludes: ['**/*.md']
     dependencies:
       - package: MelismaKit
-        products: [MelismaKit, MelismaKitSwiftUI]
+        product: MelismaKit
     info:
       path: ReDollars/Info.plist
       properties:
