@@ -348,6 +348,7 @@ struct ChatComposer: View {
             isEnabled: !isSending,
             maxLines: 5,
             controller: inputController,
+            suppressesSystemEditMenu: formatter.isVisible,
             onMentionQueryChange: { onMentionQuery($0) },
             mentionInsertion: mentionInsertion,
             onSelectionChange: { currentText, selection, isFocused, isComposing in
@@ -384,6 +385,7 @@ struct ChatComposer: View {
             formatter: formatter,
             isLinkFieldFocused: $isLinkFieldFocused,
             isDisabled: isFormattingDisabled,
+            editActions: formatBarEditActions,
             onApplyTag: { applyFormatTag($0) },
             onEnterLinkMode: { enterLinkMode() },
             onCancelLink: { cancelLinkMode() },
@@ -482,6 +484,73 @@ extension ChatComposer {
             return inputController.currentSelection
         }
         return NSRange(location: text.utf16.count, length: 0)
+    }
+
+    /// 格式栏上的拷贝/剪切作用选区：优先当前可见选区，否则用 `Aa` 保留的逻辑选区。
+    private var selectionForEditActions: NSRange? {
+        let live = currentLiveSelection
+        if live.length > 0 { return live }
+        if let saved = formatter.savedSelection, saved.length > 0, formatter.savedText == text {
+            return saved
+        }
+        return nil
+    }
+
+    private var formatBarEditActions: ComposerFormatBarEditActions {
+        let selection = selectionForEditActions
+        let enabled = !isFormattingDisabled && !inputController.isComposing
+        let hasText = !text.isEmpty
+        return ComposerFormatBarEditActions(
+            canPaste: enabled && inputController.textView != nil,
+            canCopy: enabled && selection != nil,
+            canCut: enabled && selection != nil,
+            canSelectAll: enabled && hasText,
+            paste: { performFormatBarPaste() },
+            copy: { performFormatBarCopy() },
+            cut: { performFormatBarCut() },
+            selectAll: { performFormatBarSelectAll() }
+        )
+    }
+
+    private func performFormatBarPaste() {
+        guard !isFormattingDisabled, !inputController.isComposing else { return }
+        guard inputController.pasteFromSystem() else { return }
+        syncEditorAfterSystemEdit()
+    }
+
+    private func performFormatBarCopy() {
+        guard !isFormattingDisabled, !inputController.isComposing else { return }
+        _ = inputController.copyFromSystem(selection: selectionForEditActions)
+    }
+
+    private func performFormatBarCut() {
+        guard !isFormattingDisabled, !inputController.isComposing else { return }
+        guard inputController.cutFromSystem(selection: selectionForEditActions) else { return }
+        syncEditorAfterSystemEdit()
+    }
+
+    private func performFormatBarSelectAll() {
+        guard !isFormattingDisabled, !inputController.isComposing else { return }
+        guard inputController.selectAllFromSystem() else { return }
+        formatter.handleSelectionChange(
+            text: inputController.currentText,
+            selection: inputController.currentSelection,
+            isFocused: inputController.isFocused,
+            isComposing: inputController.isComposing
+        )
+    }
+
+    private func syncEditorAfterSystemEdit() {
+        let current = inputController.currentText
+        lastEditorSyncedText = current
+        text = current
+        formatter.handleUserTextInput(text: current, selection: inputController.currentSelection)
+        formatter.handleSelectionChange(
+            text: current,
+            selection: inputController.currentSelection,
+            isFocused: inputController.isFocused,
+            isComposing: inputController.isComposing
+        )
     }
 
     private func toggleManualFormatter() {

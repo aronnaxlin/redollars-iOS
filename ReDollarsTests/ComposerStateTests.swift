@@ -334,15 +334,42 @@ struct ComposerStateTests {
         #expect(controller.currentSelection == NSRange(location: 3, length: 5))
     }
 
-    @Test("底部输入框隐藏系统编辑菜单并保留选区")
+    @Test("格式栏隐藏时折叠光标保留系统编辑菜单，便于粘贴")
+    func collapsedCaretKeepsSystemEditMenuWhenFormatterHidden() throws {
+        let textView = ComposerUITextView()
+        textView.text = "选中文字"
+        let caret = NSRange(location: 2, length: 0)
+        textView.selectedRange = caret
+
+        var input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        input.suppressesSystemEditMenu = false
+        let coordinator = input.makeCoordinator()
+        coordinator.parent = input
+        let actions = [UIAction(title: "粘贴") { _ in }]
+
+        #expect(coordinator.textView(textView, editMenuForTextIn: caret, suggestedActions: actions) == nil)
+        #expect(textView.selectedRange == caret)
+
+        UIPasteboard.general.string = "可贴上的文字"
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        textView.becomeFirstResponder()
+        #expect(textView.canPerformAction(#selector(UIResponder.paste(_:)), withSender: nil))
+        window.isHidden = true
+    }
+
+    @Test("有选区或格式栏可见时隐藏系统编辑菜单并保留选区")
     func inputSuppressesEditMenuWithoutClearingSelection() throws {
         let textView = ComposerUITextView()
         textView.text = "选中文字"
         let selection = NSRange(location: 0, length: 2)
         textView.selectedRange = selection
 
-        let input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        var input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        input.suppressesSystemEditMenu = false
         let coordinator = input.makeCoordinator()
+        coordinator.parent = input
         let actions = [UIAction(title: "拷贝") { _ in }]
         let menu = try #require(
             coordinator.textView(textView, editMenuForTextIn: selection, suggestedActions: actions)
@@ -352,11 +379,58 @@ struct ComposerStateTests {
 
         let caret = NSRange(location: 2, length: 0)
         textView.selectedRange = caret
+        coordinator.parent.suppressesSystemEditMenu = true
         let caretMenu = try #require(
             coordinator.textView(textView, editMenuForTextIn: caret, suggestedActions: actions)
         )
         #expect(caretMenu.children.isEmpty)
         #expect(textView.selectedRange == caret)
+
+        if #available(iOS 26.0, *) {
+            coordinator.parent.suppressesSystemEditMenu = false
+            #expect(
+                coordinator.textView(
+                    textView,
+                    editMenuForTextInRanges: [NSValue(range: caret)],
+                    suggestedActions: actions
+                ) == nil
+            )
+            let selectedMenu = try #require(
+                coordinator.textView(
+                    textView,
+                    editMenuForTextInRanges: [NSValue(range: selection)],
+                    suggestedActions: actions
+                )
+            )
+            #expect(selectedMenu.children.isEmpty)
+        }
+    }
+
+    @Test("格式栏系统编辑动作可拷贝保留选区且不读取剪贴板内容做插入")
+    func formatBarUsesSystemCopyAndPasteActions() throws {
+        let controller = ChatInputController()
+        let textView = ComposerUITextView()
+        textView.text = "hello world"
+        controller.attach(textView)
+        textView.becomeFirstResponder()
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        textView.becomeFirstResponder()
+
+        let word = NSRange(location: 0, length: 5)
+        textView.selectedRange = NSRange(location: 11, length: 0)
+        #expect(controller.copyFromSystem(selection: word))
+        #expect(textView.selectedRange == NSRange(location: 11, length: 0))
+        #expect(UIPasteboard.general.string == "hello")
+
+        // 单元测试里的程序化 paste(_:) 不算用户点按，系统可能拒绝插入；
+        // 这里只确认动作可调用。真正粘贴由模拟器点按验收。
+        _ = controller.pasteFromSystem()
+        #expect(controller.selectAllFromSystem())
+        #expect(textView.selectedRange == NSRange(location: 0, length: (textView.text as NSString).length))
+        window.isHidden = true
     }
 
     // MARK: - 本机布局设置

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class ComposerKeyboardTests: XCTestCase {
@@ -40,6 +41,41 @@ final class ComposerKeyboardTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(initialGap, 10)
         XCTAssertGreaterThanOrEqual(selectedGap, 10)
         XCTAssertLessThan(formatButton.frame.maxY, selectedEditor.minY)
+        XCTAssertTrue(app.buttons["粘贴"].exists)
+        XCTAssertTrue(app.buttons["拷贝"].exists)
+        XCTAssertTrue(app.buttons["剪切"].exists)
+        XCTAssertTrue(app.buttons["全选"].exists)
+        XCTAssertFalse(app.menuItems["Copy"].exists)
+        XCTAssertFalse(app.menuItems["Paste"].exists)
+        XCTAssertFalse(app.buttons["Copy"].exists)
+        XCTAssertFalse(app.buttons["Paste"].exists)
+    }
+
+    @MainActor
+    func testCollapsedCaretShowsSystemPasteMenu() {
+        UIPasteboard.general.string = "paste-from-ui-test"
+        let app = XCUIApplication()
+        app.launchArguments += ["-ComposerPreview", "keyboard"]
+        app.launch()
+
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "Software keyboard did not appear")
+        XCTAssertFalse(app.buttons["添加链接"].exists)
+
+        editor.tap()
+        let pasteVisible =
+            app.staticTexts["Paste"].waitForExistence(timeout: 5)
+            || app.staticTexts["粘贴"].waitForExistence(timeout: 2)
+            || app.menuItems["Paste"].waitForExistence(timeout: 1)
+            || app.menuItems["粘贴"].waitForExistence(timeout: 1)
+        XCTAssertTrue(pasteVisible, "Collapsed caret did not offer system paste")
+        XCTAssertFalse(app.buttons["添加链接"].exists)
+        XCTAssertFalse(app.buttons["拷贝"].exists)
+        addScreenshot(named: "single-row-caret-paste-menu")
     }
 
     @MainActor

@@ -66,6 +66,84 @@ final class ChatInputController {
         textView?.resignFirstResponder()
     }
 
+    /// 系统粘贴动作。不读取 `UIPasteboard`，由 `UITextView` 自己完成插入。
+    @discardableResult
+    func pasteFromSystem() -> Bool {
+        performStandardEdit(#selector(UIResponder.paste(_:))) { textView in
+            textView.paste(nil)
+        }
+    }
+
+    /// 系统拷贝动作。`selection` 用于 `Aa` 折叠光标后仍作用在保留选区上。
+    @discardableResult
+    func copyFromSystem(selection: NSRange? = nil) -> Bool {
+        performStandardEdit(
+            #selector(UIResponder.copy(_:)),
+            selection: selection
+        ) { textView in
+            textView.copy(nil)
+        }
+    }
+
+    /// 系统剪切动作。`selection` 用于 `Aa` 折叠光标后仍作用在保留选区上。
+    @discardableResult
+    func cutFromSystem(selection: NSRange? = nil) -> Bool {
+        performStandardEdit(
+            #selector(UIResponder.cut(_:)),
+            selection: selection
+        ) { textView in
+            textView.cut(nil)
+        }
+    }
+
+    /// 系统全选动作。格式栏按钮点按时 `canPerformAction(selectAll:)` 可能仍为 false，
+    /// 因此在已有文本时直接调用 `selectAll(_:)`。
+    @discardableResult
+    func selectAllFromSystem() -> Bool {
+        guard let textView, textView.markedTextRange == nil else { return false }
+        let length = (textView.text as NSString).length
+        guard length > 0 else { return false }
+        if !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        }
+        isApplyingProgrammaticEdit = true
+        textView.selectAll(nil)
+        if textView.selectedRange.length != length {
+            textView.selectedRange = NSRange(location: 0, length: length)
+        }
+        isApplyingProgrammaticEdit = false
+        return textView.selectedRange.length == length
+    }
+
+    private func performStandardEdit(
+        _ action: Selector,
+        selection: NSRange? = nil,
+        _ body: (UITextView) -> Void
+    ) -> Bool {
+        guard let textView, textView.markedTextRange == nil else { return false }
+        if !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        }
+        let restore = textView.selectedRange
+        let shouldRestore = selection != nil
+        if let selection {
+            textView.selectedRange = Self.clampedRange(selection, utf16Length: textView.text.utf16.count)
+        }
+        guard textView.canPerformAction(action, withSender: nil) else {
+            if shouldRestore {
+                textView.selectedRange = restore
+            }
+            return false
+        }
+        isApplyingProgrammaticEdit = true
+        body(textView)
+        isApplyingProgrammaticEdit = false
+        if shouldRestore, action == #selector(UIResponder.copy(_:)) {
+            textView.selectedRange = restore
+        }
+        return true
+    }
+
     @discardableResult
     func applyEdit(text: String, selection: NSRange, focus: Bool) -> Bool {
         // 组字期间绝不主动 unmarkText() 或覆盖文本，避免强行提交或清掉输入法候选。
@@ -119,6 +197,12 @@ final class ComposerUITextView: UITextView {
         onTouchBegan?()
         super.touchesBegan(touches, with: event)
     }
+
+    func dismissEditMenu() {
+        for case let interaction as UIEditMenuInteraction in interactions {
+            interaction.dismissMenu()
+        }
+    }
 }
 
 struct ChatInputTextView: UIViewRepresentable {
@@ -130,6 +214,8 @@ struct ChatInputTextView: UIViewRepresentable {
     let maxLines: Int
     /// 可选命令控制器（供内联格式栏读写选区与焦点）。
     var controller: ChatInputController?
+    /// 格式栏可见时隐藏系统编辑菜单，避免盖住输入框上方的工具栏。
+    var suppressesSystemEditMenu = false
     /// 光标处的 `@query`（无则 nil）。@ 提及自动补全的输入信号。
     var onMentionQueryChange: (String?) -> Void = { _ in }
     /// 待插入的补全（token 变化即把光标处 `@query` 替换成 `@username `）。
@@ -177,6 +263,10 @@ struct ChatInputTextView: UIViewRepresentable {
 
         context.coordinator.isUpdatingFromSwiftUI = true
         defer { context.coordinator.isUpdatingFromSwiftUI = false }
+
+        if suppressesSystemEditMenu || view.selectedRange.length > 0 {
+            view.dismissEditMenu()
+        }
 
         // ⚠️ 组字期间绝不回写 —— 会打断输入法
         if view.markedTextRange == nil {
@@ -313,10 +403,32 @@ struct ChatInputTextView: UIViewRepresentable {
             editMenuForTextIn range: NSRange,
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
-            UIMenu(children: [])
+            menuForEditing(in: [range])
+        }
+
+        @available(iOS 26.0, *)
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextInRanges ranges: [NSValue],
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            menuForEditing(in: ranges.map(\.rangeValue))
+        }
+
+        /// 格式栏隐藏且仅有折叠光标时返回 `nil`，让系统菜单提供粘贴。
+        /// 有选区或格式栏可见时返回空菜单，避免盖住输入框上方的工具栏。
+        private func menuForEditing(in ranges: [NSRange]) -> UIMenu? {
+            let hasSelection = ranges.contains { $0.length > 0 }
+            if parent.suppressesSystemEditMenu || hasSelection {
+                return UIMenu(children: [])
+            }
+            return nil
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
+            if parent.suppressesSystemEditMenu || textView.selectedRange.length > 0 {
+                (textView as? ComposerUITextView)?.dismissEditMenu()
+            }
             guard !isSuppressingCallbacks else { return }
             reportMention(textView)
             reportSelection(textView)

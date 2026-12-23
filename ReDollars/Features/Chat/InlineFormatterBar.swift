@@ -1,15 +1,29 @@
 import SwiftUI
 
+/// 格式栏可见时替代系统编辑菜单的粘贴 / 拷贝 / 剪切 / 全选。
+struct ComposerFormatBarEditActions {
+    var canPaste: Bool
+    var canCopy: Bool
+    var canCut: Bool
+    var canSelectAll: Bool
+    var paste: () -> Void
+    var copy: () -> Void
+    var cut: () -> Void
+    var selectAll: () -> Void
+}
+
 /// 输入框上方的内联 BBCode 格式工具栏。
 ///
 /// 布局对照 preact PR #13 并采用原生 iOS 语义样式：
 /// - 主按钮行：`mask` | `b` `i` `u` `s` `code` | `link`，已生效标签以 `.tint` 柔底高亮；
+/// - 编辑行：粘贴、拷贝、剪切、全选（系统编辑菜单在格式栏可见时隐藏）；
 /// - 链接行：返回 | URL 输入框（`.keyboardType(.URL)`）| 确认。
 struct InlineFormatterBar: View {
 
     @Bindable var formatter: ComposerFormatterState
     var isLinkFieldFocused: FocusState<Bool>.Binding
     let isDisabled: Bool
+    var editActions: ComposerFormatBarEditActions
     let onApplyTag: (BBCodeFormatTag) -> Void
     let onEnterLinkMode: () -> Void
     let onCancelLink: () -> Void
@@ -23,11 +37,16 @@ struct InlineFormatterBar: View {
         Group {
             if formatter.isLinkMode {
                 linkRow
+                    .frame(height: 36)
             } else {
-                mainRow
+                VStack(spacing: 4) {
+                    mainRow
+                        .frame(height: 36)
+                    editRow
+                        .frame(height: 32)
+                }
             }
         }
-        .frame(height: 36)
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.45 : 1)
     }
@@ -43,6 +62,15 @@ struct InlineFormatterBar: View {
             }
             divider
             linkTriggerButton
+        }
+    }
+
+    private var editRow: some View {
+        HStack(spacing: 2) {
+            editButton(title: "粘贴", enabled: editActions.canPaste, action: editActions.paste)
+            editButton(title: "拷贝", enabled: editActions.canCopy, action: editActions.copy)
+            editButton(title: "剪切", enabled: editActions.canCut, action: editActions.cut)
+            editButton(title: "全选", enabled: editActions.canSelectAll, action: editActions.selectAll)
         }
     }
 
@@ -66,6 +94,19 @@ struct InlineFormatterBar: View {
         .buttonStyle(PressableButtonStyle())
         .accessibilityLabel(tag.accessibilityTitle)
         .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    private func editButton(title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .contentShape(.rect(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(!enabled)
+        .accessibilityLabel(title)
     }
 
     private var linkTriggerButton: some View {
