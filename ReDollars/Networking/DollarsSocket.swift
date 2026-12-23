@@ -17,6 +17,10 @@ actor DollarsSocket {
     /// Frames go out in order, the handshake first, so identify always precedes pending_message.
     private var outgoing: Task<Void, Never>?
     private var reconnectAttempts = 0
+    /// Handshake finished on the current socket. pending_message waits for this.
+    private var handshakeReady = false
+    private var pendingRegistrations: [PendingRegistration] = []
+    private var inFlightPending: PendingRegistration?
 
     private let continuation: AsyncStream<WsEvent>.Continuation
     private var uid: String?
@@ -51,6 +55,7 @@ actor DollarsSocket {
         isStopping = true
         reconnectTask?.cancel()
         reconnectTask = nil
+        failPendingRegistrations()
         teardown()
         logger.info("WS 主动断开")
     }
@@ -120,6 +125,21 @@ actor DollarsSocket {
         }
     }
 
+    /// 等到 `pending_message` 真正写出。socket 断开时排队，重连并完成 handshake 后再发。
+    func registerPendingMessage(tempID: String, content: String) async -> Bool {
+        let id = UUID()
+        let json = WsCommand.pendingMessage(tempID: tempID, content: content).json
+        return await withCheckedContinuation { continuation in
+            pendingRegistrations.append(PendingRegistration(id: id, json: json, continuation: continuation))
+            if task == nil, !isStopping { scheduleReconnect() }
+            flushPendingRegistrations()
+            Task { [weak self] in
+                try? await Task.sleep(for: AppConfig.pendingTransmitTimeout)
+                await self?.timeoutPendingRegistration(id)
+            }
+        }
+    }
+
     /// A failure on a socket that has since been replaced is our own teardown, not a broken link.
     @discardableResult
     private func transmit(_ text: String, on socket: URLSessionWebSocketTask) async -> Bool {
@@ -139,6 +159,7 @@ actor DollarsSocket {
 
     private func openSocket() {
         teardown()
+        handshakeReady = false
 
         let socket = URLSession.shared.webSocketTask(with: AppConfig.websocket)
         task = socket
@@ -185,7 +206,9 @@ actor DollarsSocket {
     private func didHandshake(on socket: URLSessionWebSocketTask) {
         guard socket === task else { return }
         reconnectAttempts = 0
+        handshakeReady = true
         continuation.yield(.connected)
+        flushPendingRegistrations()
     }
 
     private func runReceiveLoop() async {
@@ -257,6 +280,7 @@ actor DollarsSocket {
     }
 
     private func teardown() {
+        handshakeReady = false
         outgoing?.cancel()
         outgoing = nil
         heartbeat?.cancel()
@@ -265,5 +289,81 @@ actor DollarsSocket {
         receiveLoop = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
+    }
+
+    private func flushPendingRegistrations() {
+        guard handshakeReady, task != nil, !pendingRegistrations.isEmpty else { return }
+        let previous = outgoing
+        outgoing = Task { [weak self] in
+            await previous?.value
+            await self?.drainPendingRegistrations()
+        }
+    }
+
+    private func drainPendingRegistrations() async {
+        guard handshakeReady, let socket = task else { return }
+        while let item = pendingRegistrations.first {
+            pendingRegistrations.removeFirst()
+            if item.isFinished { continue }
+            if Task.isCancelled {
+                pendingRegistrations.insert(item, at: 0)
+                return
+            }
+            inFlightPending = item
+            let ok = await transmit(item.json, on: socket)
+            if inFlightPending === item { inFlightPending = nil }
+            if item.isFinished { continue }
+            if ok {
+                item.resume(true)
+            } else {
+                pendingRegistrations.insert(item, at: 0)
+                if !isStopping, task == nil { scheduleReconnect() }
+                return
+            }
+        }
+    }
+
+    private func timeoutPendingRegistration(_ id: UUID) {
+        if let item = inFlightPending, item.id == id {
+            inFlightPending = nil
+            logger.error("pending_message 超时仍未写出")
+            item.resume(false)
+            return
+        }
+        guard let index = pendingRegistrations.firstIndex(where: { $0.id == id }) else { return }
+        let item = pendingRegistrations.remove(at: index)
+        logger.error("pending_message 超时仍未写出")
+        item.resume(false)
+    }
+
+    private func failPendingRegistrations() {
+        if let item = inFlightPending {
+            inFlightPending = nil
+            item.resume(false)
+        }
+        let batch = pendingRegistrations
+        pendingRegistrations.removeAll()
+        for item in batch {
+            item.resume(false)
+        }
+    }
+}
+
+private final class PendingRegistration {
+    let id: UUID
+    let json: String
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(id: UUID, json: String, continuation: CheckedContinuation<Bool, Never>) {
+        self.id = id
+        self.json = json
+        self.continuation = continuation
+    }
+
+    var isFinished: Bool { continuation == nil }
+
+    func resume(_ ok: Bool) {
+        continuation?.resume(returning: ok)
+        continuation = nil
     }
 }

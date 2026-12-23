@@ -456,9 +456,7 @@ struct ChatComposer: View {
     /// 发送键：无内容时灰色禁用，有内容点亮。
     private var sendButton: some View {
         Button {
-            let outgoing = text
-            text = ""
-            onSend(outgoing)
+            onSend(text)
         } label: {
             Image(systemName: "arrow.up.circle.fill")
                 .font(.system(size: layoutMode.isTwoRow ? 30 : 28))

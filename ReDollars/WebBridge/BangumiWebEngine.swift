@@ -25,7 +25,7 @@ final class BangumiWebEngine: NSObject {
 
     /// Everyone waiting for the current navigation to end, successfully or not.
     @ObservationIgnored
-    private var navigationWaiters: [CheckedContinuation<URL?, Never>] = []
+    private var navigationWaiters: [NavigationWaiter] = []
 
     /// 从登录态 bgm 页面收割到的 `data_ignore_users`（混合 uid 与 username 的字符串数组）。
     /// 对照 android 的 `onIgnoreList` —— Bangumi 把绝交名单渲染进登录页的这个全局变量。
@@ -45,6 +45,8 @@ final class BangumiWebEngine: NSObject {
         let ok: Bool
         let httpStatus: Int
         let bodyHead: String
+        let timedOut: Bool
+        let outcome: PostBridge.Outcome
     }
 
     override init() {
@@ -101,7 +103,9 @@ final class BangumiWebEngine: NSObject {
         let previous = postTail
         let post = Task { [weak self] () -> PostResult in
             _ = await previous?.value
-            guard let self else { return PostResult(ok: false, httpStatus: -1, bodyHead: "引擎已释放") }
+            guard let self else {
+                return PostResult(ok: false, httpStatus: -1, bodyHead: "引擎已释放", timedOut: false, outcome: .unknown)
+            }
             return await self.performPost(message)
         }
         postTail = post
@@ -122,7 +126,7 @@ final class BangumiWebEngine: NSObject {
             // WebKit 序列化不了，会立即回一个 "unsupported type" 错误。
             // 早期版本在此分支 resume(ok:false)，导致界面报失败而消息其实已发出
             // （假阴性，用户会重试并发出重复消息）。结果唯一来源是 JS 桥回调。
-            webView.evaluateJavaScript(PostBridge.script(message: message)) { [weak self] _, error in
+            webView.evaluateJavaScript(PostBridge.script(message: message, serial: serial)) { [weak self] _, error in
                 if let error {
                     self?.logger.debug("evaluateJavaScript 回调错误（async IIFE 属预期）：\(error.localizedDescription, privacy: .public)")
                 }
@@ -133,8 +137,12 @@ final class BangumiWebEngine: NSObject {
                 try? await Task.sleep(for: AppConfig.postBridgeTimeout)
                 guard let self, self.postSerial == serial, let pending = self.postContinuation else { return }
                 self.postContinuation = nil
+                // 作废这一号，迟到的上一帖回调不得结束下一帖。
+                self.postSerial += 1
                 self.logger.error("JS 桥超时未回调")
-                pending.resume(returning: PostResult(ok: false, httpStatus: -1, bodyHead: "JS 桥超时"))
+                pending.resume(returning: PostResult(
+                    ok: false, httpStatus: -1, bodyHead: "JS 桥超时", timedOut: true, outcome: .unknown
+                ))
             }
         }
     }
@@ -145,28 +153,49 @@ final class BangumiWebEngine: NSObject {
     /// 上一页的值。若据此放行，会在 `/dollars` 尚未加载完时就发帖，`fetch` 被进行中的
     /// 导航打断、抛异常 → `PostBridge` 回 `status:-1`（实测：授权成功紧接着发帖失败）。
     /// 因此：在途就先等落定；落定后仍不在 bgm.tv 才主动导航。上限几轮，防异常重定向死循环。
-    func ensureOnBangumiOrigin() async {
+    @discardableResult
+    func ensureOnBangumiOrigin() async -> Bool {
         for _ in 0..<5 {
             if isLoading {
-                await waitForNavigation()
+                _ = await waitForNavigation()
                 continue
             }
-            if let host = currentURL?.host(), host.contains("bgm.tv") { return }
+            if isOnBangumiOrigin { return true }
             load("/dollars")
-            await waitForNavigation()
+            _ = await waitForNavigation()
         }
+        return isOnBangumiOrigin && !isLoading
     }
 
-    /// 等下一次导航结束（成功或失败都会唤醒）。
+    private var isOnBangumiOrigin: Bool {
+        guard let host = currentURL?.host()?.lowercased() else { return false }
+        return host == "bgm.tv" || host.hasSuffix(".bgm.tv")
+    }
+
+    /// 等下一次导航结束（成功、失败或超时都会唤醒）。
     @discardableResult
-    func waitForNavigation() async -> URL? {
-        await withCheckedContinuation { navigationWaiters.append($0) }
+    func waitForNavigation(timeout: Duration = AppConfig.navigationTimeout) async -> URL? {
+        await withCheckedContinuation { continuation in
+            let waiter = NavigationWaiter(continuation)
+            navigationWaiters.append(waiter)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard let self else {
+                    waiter.resume(nil)
+                    return
+                }
+                if waiter.resume(nil) {
+                    self.navigationWaiters.removeAll { $0 === waiter }
+                    self.logger.error("导航等待超时")
+                }
+            }
+        }
     }
 
     private func finishNavigation(_ url: URL?) {
         let waiters = navigationWaiters
         navigationWaiters.removeAll()
-        waiters.forEach { $0.resume(returning: url) }
+        waiters.forEach { $0.resume(url) }
     }
 
     // MARK: - 导航
@@ -423,16 +452,38 @@ extension BangumiWebEngine: WKScriptMessageHandler {
         guard let dict = message.body as? [String: Any],
               dict["kind"] as? String == "postResult" else { return }
 
+        let serial = (dict["serial"] as? NSNumber)?.intValue ?? -1
         let status = (dict["status"] as? NSNumber)?.intValue ?? -1
         let body = dict["body"] as? String ?? ""
-        let ok = PostBridge.isSuccess(status: status, body: body)
+        let outcome = PostBridge.outcome(status: status, body: body)
+        let ok = outcome == .sent
 
         // ⚠️ body 必须打出来。status=-1 是 JS 的 catch 分支（fetch 抛异常），
         // 真正原因只在 body 的 "JS error: ..." 里 —— 只看 status 等于什么都不知道。
         logger.notice("发帖结果 HTTP \(status, privacy: .public) ok=\(ok, privacy: .public) body=\(String(body.prefix(200)), privacy: .public)")
 
-        guard let pending = postContinuation else { return }
+        guard serial == postSerial, let pending = postContinuation else { return }
         postContinuation = nil
-        pending.resume(returning: PostResult(ok: ok, httpStatus: status, bodyHead: body))
+        pending.resume(returning: PostResult(
+            ok: ok, httpStatus: status, bodyHead: body, timedOut: false, outcome: outcome
+        ))
+    }
+}
+
+@MainActor
+private final class NavigationWaiter {
+    private var continuation: CheckedContinuation<URL?, Never>?
+
+    init(_ continuation: CheckedContinuation<URL?, Never>) {
+        self.continuation = continuation
+    }
+
+    /// Returns true if this call actually resumed the waiter.
+    @discardableResult
+    func resume(_ url: URL?) -> Bool {
+        guard let continuation else { return false }
+        self.continuation = nil
+        continuation.resume(returning: url)
+        return true
     }
 }
