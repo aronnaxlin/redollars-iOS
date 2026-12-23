@@ -30,4 +30,10 @@ struct PadLayoutTests {
             "chat", "notifications", "search", "gallery", "listen", "settings",
         ])
     }
+
+    @Test func padColumnCapsComposerAndChatAtReadableWidth() {
+        #expect(PadChatColumn.width(available: 1056, padLayout: true) == 720)
+        #expect(PadChatColumn.width(available: 600, padLayout: true) == 600)
+        #expect(PadChatColumn.width(available: 1056, padLayout: false) == 1056)
+    }
 }

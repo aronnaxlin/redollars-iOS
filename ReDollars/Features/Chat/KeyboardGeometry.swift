@@ -16,6 +16,24 @@ enum KeyboardGeometry {
         guard overlap.height > 1, overlap.width > 1 else { return nil }
         return converted.minY
     }
+
+    /// How far the software keyboard covers the bottom of `window`, in points.
+    /// Zero when the keyboard is hidden or belongs to another scene.
+    static func overlapHeight(ofScreenKeyboard frame: CGRect, in window: UIWindow) -> CGFloat {
+        guard let top = visibleTop(ofScreenKeyboard: frame, in: window) else { return 0 }
+        return max(0, window.bounds.maxY - top)
+    }
+}
+
+/// Readable chat column on iPad. The composer must use this same width when the
+/// software keyboard is up; otherwise the input bar stretches across the detail pane.
+enum PadChatColumn {
+    static let maxWidth: CGFloat = 720
+
+    static func width(available: CGFloat, padLayout: Bool) -> CGFloat {
+        guard padLayout else { return available }
+        return min(maxWidth, max(available, 0))
+    }
 }
 
 /// Whether a hardware keyboard is attached. Used so Return sends, while the

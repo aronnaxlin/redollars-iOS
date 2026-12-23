@@ -72,7 +72,17 @@ struct ChatScreen: View {
 
     /// 宽屏把聊天列收成可读宽度，避免气泡和输入栏拉满 13 寸。
     private var chatColumnMaxWidth: CGFloat {
-        usesPadLayout ? 720 : .infinity
+        usesPadLayout ? PadChatColumn.maxWidth : .infinity
+    }
+
+    /// 详情栏可用宽度。键盘弹出时用它把输入栏钉在同一列宽上。
+    @State private var chatCanvasWidth: CGFloat = 0
+    /// 软件键盘盖住窗口底部的高度。系统键盘安全区在 iPad 横屏分栏里抬不够，第二行会被挡住。
+    @State private var keyboardOverlap: CGFloat = 0
+
+    private var chatColumnWidth: CGFloat? {
+        guard usesPadLayout, chatCanvasWidth > 1 else { return nil }
+        return PadChatColumn.width(available: chatCanvasWidth, padLayout: true)
     }
 
     var body: some View {
@@ -113,6 +123,23 @@ struct ChatScreen: View {
             padDetail
         }
         .navigationSplitViewStyle(.balanced)
+    }
+
+    private func updateKeyboardOverlap(_ note: Notification) {
+        guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+              let window = Self.keyWindow()
+        else {
+            keyboardOverlap = 0
+            return
+        }
+        keyboardOverlap = KeyboardGeometry.overlapHeight(ofScreenKeyboard: frame, in: window)
+    }
+
+    private static func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
     }
 
     /// 侧栏切走时仍挂着聊天页，避免拆掉 `UITableView` 后回到聊天丢失贴底位置。
@@ -175,6 +202,7 @@ struct ChatScreen: View {
                 // 列表铺满全屏、内容延伸到悬浮输入栏后方（透过 Liquid Glass 可见，Telegram 式）。
                 // 忽略底部安全区与键盘 → 表不被推动；靠 `bottomInset` 把最新消息顶到输入栏之上。
                 messageList
+                    .frame(width: chatColumnWidth)
                     .frame(maxWidth: chatColumnMaxWidth)
                     .frame(maxWidth: .infinity)
                     .ignoresSafeArea(.all, edges: .vertical)
@@ -189,6 +217,7 @@ struct ChatScreen: View {
                 jumpButtons
                     .padding(.trailing, 14)
                     .padding(.bottom, bottomInset + 12)
+                    .frame(width: chatColumnWidth)
                     .frame(maxWidth: chatColumnMaxWidth, maxHeight: .infinity, alignment: .bottomTrailing)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea(.all, edges: .bottom)
@@ -212,13 +241,26 @@ struct ChatScreen: View {
                         onPickMention: { store.notePickedMention($0) }
                     )
                 }
+                .frame(width: chatColumnWidth)
                 .frame(maxWidth: chatColumnMaxWidth)
                 .frame(maxWidth: .infinity)
+                // 自己按窗口坐标抬到键盘上方，避免系统安全区在横屏分栏里少抬一截、输入栏被拉宽。
+                .padding(.bottom, keyboardOverlap)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 .onGeometryChange(for: CGFloat.self) {
                     $0.frame(in: .global).minY
                 } action: { composerTopY = $0 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatCanvasWidth = $0 }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarInset = $0 }
+            .onReceive(
+                NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
+            ) { note in
+                updateKeyboardOverlap(note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardOverlap = 0
+            }
             .chatNavigationBarBackground()
             .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
