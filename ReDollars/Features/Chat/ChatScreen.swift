@@ -27,6 +27,7 @@ struct ChatScreen: View {
     @State private var isTitleExpanded = false
     @State private var isShowingSettings = false
     @State private var isSending = false
+    @State private var sendNotice: String?
     @State private var isShowingGallery = false
     @State private var isShowingNotifications = false
     @State private var isShowingSearch = false
@@ -145,6 +146,12 @@ struct ChatScreen: View {
                     }
                     .presentationDetents([.medium, .large])
                 }
+                .alert(sendNotice ?? "", isPresented: Binding(
+                    get: { sendNotice != nil },
+                    set: { if !$0 { sendNotice = nil } }
+                )) {
+                    Button("好", role: .cancel) { sendNotice = nil }
+                }
         }
         // 用户资料卡：自身窗口内的浮动玻璃覆盖层。
         .overlay {
@@ -238,17 +245,23 @@ struct ChatScreen: View {
         if let editing = editingTarget {
             let id = editing.id.value
             editingTarget = nil
+            draft = ""
             Task { await store.editMessage(id: id, content: text) }
             return
         }
         let replyID = replyTarget?.id.value
-        replyTarget = nil
         Task {
             isSending = true
-            await store.send(text, replyTo: replyID)
+            let accepted = await store.send(text, replyTo: replyID)
             isSending = false
-            // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
-            sendCount += 1
+            if accepted {
+                replyTarget = nil
+                if draft == text { draft = "" }
+                // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
+                sendCount += 1
+            } else {
+                sendNotice = store.lastSendError ?? "无法发送"
+            }
         }
     }
 

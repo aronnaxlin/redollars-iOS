@@ -10,11 +10,11 @@ import OSLog
 @Observable
 final class ChatStore {
 
-    private let logger = Logger(subsystem: "mk.ry.redollars", category: "store")
+    let logger = Logger(subsystem: "mk.ry.redollars", category: "store")
 
-    private let rest = RestClient()
-    private let socket = DollarsSocket()
-    private let repository: MessageRepository
+    let rest = RestClient()
+    let socket = DollarsSocket()
+    let repository: MessageRepository
     let listen = ListenRoom()
 
     init(store: MessageStore?) {
@@ -61,7 +61,7 @@ final class ChatStore {
 
     /// WebView 引擎由 `BangumiSession` 持有 —— 发帖需要它，启动时注入
     @ObservationIgnored
-    private weak var engine: BangumiWebEngine?
+    weak var engine: BangumiWebEngine?
 
     func attach(engine: BangumiWebEngine) {
         self.engine = engine
@@ -93,7 +93,9 @@ final class ChatStore {
     private(set) var displayItemsVersion = 0
 
     /// 发送中的乐观气泡，按 tempID 索引
-    private(set) var outbox: [String: OutboxEntry] = [:]
+    var outbox: [String: OutboxEntry] = [:]
+    /// 发送未能开始时给界面看的原因。成功开始后清空。
+    private(set) var lastSendError: String?
     /// 已节流。原始帧约 0.7 帧/秒，直接驱动 UI 会拖累列表渲染。
     private(set) var onlineCount: Int = 0
     private(set) var connectionState: ConnectionState = .idle
@@ -549,7 +551,7 @@ final class ChatStore {
     }
 
     /// The repository is the one copy of the window; adopt it unless an older window lands after a newer one.
-    private func syncFromRepository() async {
+    func syncFromRepository() async {
         let window = await repository.window()
         guard window.version > shownVersion else { return }
         shownVersion = window.version
@@ -560,7 +562,7 @@ final class ChatStore {
         rebuildDisplayItems()
     }
 
-    private func rebuildDisplayItems() {
+    func rebuildDisplayItems() {
         refreshOwnProfileFromMessages()
         // 屏蔽过滤：RD 本地 ∪ (站内绝交 − 本地覆盖)，滤掉这些用户的消息（本人永不被滤）。
         let blocked = effectiveBlocked
@@ -576,69 +578,6 @@ final class ChatStore {
         }
         displayItems = MessageGrouping.build(from: combined, currentUID: currentUID, firstUnreadID: firstUnreadID)
         displayItemsVersion &+= 1
-    }
-
-    // MARK: - 发送闭环
-
-    /// 发送一条消息。整条链路 Phase 0 已端到端验证（真机回传 0.35s）。
-    ///
-    /// `replyTo` 非 nil 时把正文写成 `[quote=<id>][/quote]<正文>`（与 android/preact 一致）——
-    /// bgm 存原文、后端 scraper 从前导 quote 解出 `reply_to_id`，回来的消息即带 `reply_details`。
-    /// ⚠️ 前缀必须在**登记 pending_message 之前**拼好：后端按 uid + 完整正文哈希匹配 tempId，
-    /// 登记内容与 WebView 实际发帖内容必须逐字节一致，否则 tempId 回传落空。
-    func send(_ text: String, replyTo: Int64? = nil) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        // @username → [user=id]nickname[/user]（补全过的用户才转，见 transformMentions）。
-        // ⚠️ 必须在拼 quote 前缀、登记 pending 之前完成 —— 后端按最终正文哈希匹配 tempId。
-        let body = transformMentions(trimmed)
-        let content = replyTo.map { "[quote=\($0)][/quote]\(body)" } ?? body
-        guard currentUID != nil else {
-            logger.error("未登录，无法发送")
-            return
-        }
-        guard let engine else {
-            logger.error("WebView 引擎未注入，无法发送")
-            return
-        }
-        // 发送即停止打字提示。
-        await stopTyping()
-
-        // ① 乐观气泡先上屏
-        var entry = OutboxEntry(content: content, after: messages.last?.id.value ?? 0)
-        outbox[entry.id] = entry
-        rebuildDisplayItems()
-
-        // ② 同源发帖的前置：WebView 需停在 bgm.tv 域下。先就位再登记，免得慢导航吃掉 10 秒登记窗口。
-        await engine.ensureOnBangumiOrigin()
-
-        // ③ WS 登记 —— **必须先于发帖**，后端按 uid + 内容哈希登记，窗口 10 秒。
-        //    identify 必须已带 uid，否则匹配不上（applySignedInUID 已保证）。
-        await socket.send(.pendingMessage(tempID: entry.id, content: content))
-        let result = await engine.postToDollars(content)
-        // 回声可能比发帖结果先到，气泡已被换成真消息。
-        guard outbox[entry.id] != nil else { return }
-
-        guard result.ok else {
-            entry.state = .failed(reason: "HTTP \(result.httpStatus)")
-            outbox[entry.id] = entry
-            rebuildDisplayItems()
-            logger.error("发帖失败 HTTP \(result.httpStatus)")
-            return
-        }
-
-        entry.state = .awaitingEcho
-        outbox[entry.id] = entry
-        logger.info("发帖成功，等待 tempId 回传")
-
-        // ④ 兜底：窗口内未收到回传时走 confirm 查证。
-        //    正常情况下 merge() 里的 tempId 命中会先一步移除这条。
-        //    ⚠️ confirm 服务端只回溯 20 秒，所以窗口一到就得查，不能再拖。
-        Task { [weak self] in
-            try? await Task.sleep(for: AppConfig.pendingMessageWindow)
-            guard let self, self.outbox[entry.id] != nil else { return }
-            await self.confirmFallback(entry)
-        }
     }
 
     // MARK: - 反应
@@ -685,50 +624,6 @@ final class ChatStore {
         } catch {
             logger.error("编辑失败: \(error.localizedDescription)")
         }
-    }
-
-    /// tempId 未回传时的兜底：直接问后端「这条到底入库了没」。
-    ///
-    /// 这一步的意义在于避免**假阴性** —— 消息其实发出去了，只是回传丢了；
-    /// 若直接判失败，用户会重试并发出重复消息。
-    private func confirmFallback(_ entry: OutboxEntry) async {
-        guard let uid = currentUID else { return }
-        do {
-            if let confirmed = try await rest.confirmMessage(uid: uid, message: entry.content) {
-                logger.info("confirm 查到消息已入库，乐观气泡替换为真实消息")
-                await repository.apply([confirmed])
-                outbox.removeValue(forKey: entry.id)
-                await syncFromRepository()
-                rebuildDisplayItems()
-                return
-            }
-            // confirm 只回溯 20 秒；切后台久了，真消息可能已由补洞拉回。
-            dropEchoedOutbox()
-            markFailed(entry, reason: "未确认送达")
-        } catch {
-            logger.error("confirm 失败：\(error.localizedDescription, privacy: .public)")
-            markFailed(entry, reason: "确认失败")
-        }
-    }
-
-    private func markFailed(_ entry: OutboxEntry, reason: String) {
-        guard var stale = outbox[entry.id] else { return }
-        stale.state = .failed(reason: reason)
-        outbox[entry.id] = stale
-        rebuildDisplayItems()
-    }
-
-    /// 重试失败的乐观气泡
-    func retry(_ tempID: String) async {
-        guard let entry = outbox[tempID] else { return }
-        outbox.removeValue(forKey: tempID)
-        rebuildDisplayItems()
-        await send(entry.content)
-    }
-
-    func discard(_ tempID: String) {
-        outbox.removeValue(forKey: tempID)
-        rebuildDisplayItems()
     }
 
     /// 1 秒 debounce —— 高频帧不逐个驱动 UI。
@@ -807,7 +702,7 @@ final class ChatStore {
 
     /// `@username` → `[user=id]nickname[/user]`（仅转补全条里见过的用户；`[code]` 块内不动）。
     /// 对照 preact `mentions.ts`，去掉它的联网兜底（我们只认已缓存的补全结果）。
-    private func transformMentions(_ text: String) -> String {
+    func transformMentions(_ text: String) -> String {
         guard text.contains("@"), !mentionCache.isEmpty else { return text }
         let ns = text as NSString
 
@@ -1103,18 +998,26 @@ extension ChatStore {
     }
 
     /// An echo that came back by REST carries no tempId; match it to its bubble by sender and text instead.
-    private func dropEchoedOutbox() {
+    func dropEchoedOutbox() {
         guard let uid = currentUID, !outbox.isEmpty else { return }
         var claimed = Set<Int64>()
         for entry in outbox.values.sorted(by: { $0.createdAt < $1.createdAt }) {
-            let text = OutboxEntry.normalized(entry.content)
             guard let echo = messages.first(where: {
                 $0.uid.value == uid && $0.id.value > entry.newestKnownID && !claimed.contains($0.id.value)
                     && $0.sentAt > entry.createdAt.addingTimeInterval(-60)
-                    && OutboxEntry.normalized($0.message) == text
+                    && OutboxEntry.matches($0.message, entry.content)
             }) else { continue }
             claimed.insert(echo.id.value)
             outbox.removeValue(forKey: entry.id)
         }
+    }
+
+    func noteSendAccepted() {
+        lastSendError = nil
+    }
+
+    func noteSendRejected(_ reason: String) {
+        lastSendError = reason
+        logger.error("\(reason, privacy: .public)")
     }
 }

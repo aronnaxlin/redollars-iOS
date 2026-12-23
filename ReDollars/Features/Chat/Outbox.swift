@@ -26,6 +26,8 @@ struct OutboxEntry: Identifiable, Sendable, Hashable {
 
     /// The newest message id loaded when the bubble went up; its echo must be newer.
     let newestKnownID: Int64
+    /// 发帖可能已经到达 Bangumi（成功、超时、或结果不明）。重试时不得直接再 POST。
+    var mayHaveLanded = false
 
     init(content: String, after newestKnownID: Int64 = 0) {
         self.id = UUID().uuidString
@@ -37,9 +39,17 @@ struct OutboxEntry: Identifiable, Sendable, Hashable {
 
     /// Message text as the server may echo it back: entities decoded, runs of whitespace collapsed.
     static func normalized(_ text: String) -> String {
+        decodedEntities(text).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// HTML entities only. Confirm 与 pending 回声都用这一套，避免 `&amp;` 对不上。
+    static func decodedEntities(_ text: String) -> String {
         let entities = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&#039;", "'"), ("&amp;", "&")]
-        let decoded = entities.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
-        return decoded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return entities.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
+    static func matches(_ lhs: String, _ rhs: String) -> Bool {
+        normalized(lhs) == normalized(rhs)
     }
 
     var isFailed: Bool {

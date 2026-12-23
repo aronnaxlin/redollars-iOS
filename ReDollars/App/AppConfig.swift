@@ -42,6 +42,15 @@ enum AppConfig {
     /// 因此必须有独立超时防永久挂起。
     static let postBridgeTimeout: Duration = .seconds(20)
 
+    /// WebView 导航等待上限。超时后发送必须失败可见，不能把发送键一直卡住。
+    static let navigationTimeout: Duration = .seconds(15)
+
+    /// `pending_message` 必须真正写出后再发帖。socket 断开时排队等重连，超过此时长则失败。
+    static let pendingTransmitTimeout: Duration = .seconds(12)
+
+    /// 对照官方 Android `confirmLoop`：回声未到时轮询 confirm，而不是只查一次。
+    static let confirmAttempts = 12
+
     /// `online_count_update` 实测约 0.7 帧/秒，UI 更新必须节流。
     static let onlineCountDebounce: Duration = .seconds(1)
 
