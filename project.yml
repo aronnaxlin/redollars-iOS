@@ -43,12 +43,14 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Re:Dollars
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIRequiresFullScreen: NO
         # 媒体权限 —— 保存到相册、选图发送、拍照发送、录视频收音
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: 保存图片到你的相册
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 选择照片发送到聊天
         INFOPLIST_KEY_NSCameraUsageDescription: 拍照发送到聊天
         INFOPLIST_KEY_NSMicrophoneUsageDescription: 录制语音消息、以及录制视频时收音
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     preBuildScripts:

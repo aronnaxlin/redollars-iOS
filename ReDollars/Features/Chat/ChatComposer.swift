@@ -369,7 +369,9 @@ struct ChatComposer: View {
             onTouchInEditor: {
                 formatter.handleEditorTouch()
             },
-            previewHighlightRange: formatter.previewHighlightRange
+            previewHighlightRange: formatter.previewHighlightRange,
+            onHardwareReturn: { sendFromComposer() },
+            canSendOnReturn: { canSend && !isSending }
         )
         .overlay(alignment: .leading) {
             if text.isEmpty {
@@ -453,10 +455,16 @@ struct ChatComposer: View {
         .buttonStyle(PressableButtonStyle())
     }
 
+    /// 发送键与硬件 Return 共用：无内容或正在发送时不发。
+    private func sendFromComposer() {
+        guard canSend, !isSending else { return }
+        onSend(text)
+    }
+
     /// 发送键：无内容时灰色禁用，有内容点亮。
     private var sendButton: some View {
         Button {
-            onSend(text)
+            sendFromComposer()
         } label: {
             Image(systemName: "arrow.up.circle.fill")
                 .font(.system(size: layoutMode.isTwoRow ? 30 : 28))

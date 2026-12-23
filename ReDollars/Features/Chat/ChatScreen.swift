@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 聊天主屏。
 ///
@@ -44,6 +45,9 @@ struct ChatScreen: View {
     @State private var lightboxItem: LightboxItem?
     @State private var videoItem: VideoItem?
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// iPad 宽屏侧栏当前页。紧凑宽度（iPhone / Slide Over）不用侧栏。
+    @State private var padSelection: PadDestination? = .chat
     /// 表情面板开关（状态在此层：列表下拖收起需要滚动回调参与，见 onScroll）。
     @State private var showSmilies = false
     // Written every scroll frame; a plain @State value would re-render the whole screen per frame.
@@ -61,29 +65,161 @@ struct ChatScreen: View {
         return raw > 1 ? raw + 8 : 0
     }
 
+    /// iPad 且横向 regular 才上侧栏。iPhone 横屏不会走到这里（仍锁竖屏）。
+    private var usesPadLayout: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+    }
+
+    /// 宽屏把聊天列收成可读宽度，避免气泡和输入栏拉满 13 寸。
+    private var chatColumnMaxWidth: CGFloat {
+        usesPadLayout ? PadChatColumn.maxWidth : .infinity
+    }
+
+    /// 详情栏可用宽度。键盘弹出时用它把输入栏钉在同一列宽上。
+    @State private var chatCanvasWidth: CGFloat = 0
+    /// 软件键盘盖住窗口底部的高度。系统键盘安全区在 iPad 横屏分栏里抬不够，第二行会被挡住。
+    @State private var keyboardOverlap: CGFloat = 0
+
+    private var chatColumnWidth: CGFloat? {
+        guard usesPadLayout, chatCanvasWidth > 1 else { return nil }
+        return PadChatColumn.width(available: chatCanvasWidth, padLayout: true)
+    }
+
     var body: some View {
-        // ⚠️ 标题走**系统导航栏**，不要手搓 safeAreaInset。
-        // skill 明确：「Standard SwiftUI bars adopt Liquid Glass automatically
-        // when built with the current SDK」—— 系统栏自带滚动边缘柔化、安全区处理、
-        // 以及 iOS 26 的玻璃材质。手搓等于重造这些，而且做不对
-        //（实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
+        Group {
+            if usesPadLayout {
+                padSplit
+            } else {
+                chatNavigation
+            }
+        }
+        // 用户资料卡：自身窗口内的浮动玻璃覆盖层。
+        .overlay {
+            if let target = profileTarget {
+                UserProfileCard(
+                    uid: target.uid,
+                    fallbackName: target.name,
+                    isBlocked: store.isBlocked(target.uid),
+                    canBlock: target.uid != store.currentUID,
+                    load: { await store.userProfile(uid: $0) },
+                    onToggleBlock: { store.setBlocked(target.uid, !store.isBlocked(target.uid)) },
+                    onOpenBangumi: { url in openURL(url); profileTarget = nil },
+                    onDismiss: { profileTarget = nil }
+                )
+            }
+        }
+    }
+
+    private var padSplit: some View {
+        NavigationSplitView {
+            PadSidebar(
+                selection: $padSelection,
+                notificationCount: store.notificationCount,
+                isListening: store.listen.isListening,
+                onlineCount: store.onlineCount,
+                connectionLive: store.connectionState == .live
+            )
+        } detail: {
+            padDetail
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    private func updateKeyboardOverlap(_ note: Notification) {
+        guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+              let window = Self.keyWindow()
+        else {
+            keyboardOverlap = 0
+            return
+        }
+        keyboardOverlap = KeyboardGeometry.overlapHeight(ofScreenKeyboard: frame, in: window)
+    }
+
+    private static func keyWindow() -> UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+    }
+
+    /// 侧栏切走时仍挂着聊天页，避免拆掉 `UITableView` 后回到聊天丢失贴底位置。
+    private var isPadChatVisible: Bool {
+        (padSelection ?? .chat) == .chat
+    }
+
+    @ViewBuilder
+    private var padDetail: some View {
+        ZStack {
+            chatNavigation
+                .opacity(isPadChatVisible ? 1 : 0)
+                .allowsHitTesting(isPadChatVisible)
+                .accessibilityHidden(!isPadChatVisible)
+                .toolbar(isPadChatVisible ? .automatic : .hidden, for: .navigationBar)
+
+            if !isPadChatVisible {
+                padOverlay
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.background)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var padOverlay: some View {
+        switch padSelection ?? .chat {
+        case .chat:
+            EmptyView()
+        case .notifications:
+            NotificationsSheet(store: store, onJumpToMessage: { messageId in
+                padSelection = .chat
+                jump(to: messageId)
+            }, showsDismissButton: false)
+        case .search:
+            SearchSheet(store: store, onJumpToMessage: { messageId in
+                padSelection = .chat
+                jump(to: messageId)
+            }, showsDismissButton: false)
+        case .gallery:
+            GalleryView(store: store, showsDismissButton: false)
+        case .listen:
+            ListenRoomView(room: store.listen) { padSelection = .chat }
+        case .settings:
+            NavigationStack {
+                SettingsView(session: session, store: store, rymkAuth: rymkAuth)
+            }
+        }
+    }
+
+    /// ⚠️ 标题走**系统导航栏**，不要手搓 safeAreaInset。
+    /// skill 明确：「Standard SwiftUI bars adopt Liquid Glass automatically
+    /// when built with the current SDK」—— 系统栏自带滚动边缘柔化、安全区处理、
+    /// 以及 iOS 26 的玻璃材质。手搓等于重造这些，而且做不对
+    /// （实测：自绘标题栏会让内容滚到顶部时与状态栏糊在一起）。
+    private var chatNavigation: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 ChatBackgroundView()
                 // 列表铺满全屏、内容延伸到悬浮输入栏后方（透过 Liquid Glass 可见，Telegram 式）。
                 // 忽略底部安全区与键盘 → 表不被推动；靠 `bottomInset` 把最新消息顶到输入栏之上。
                 messageList
+                    .frame(width: chatColumnWidth)
+                    .frame(maxWidth: chatColumnMaxWidth)
+                    .frame(maxWidth: .infinity)
                     .ignoresSafeArea(.all, edges: .vertical)
                     // ⚠️ 真机实测：`.frame(in:.global).maxY` 只到**安全区下边界**（Home 指示条之上），
                     // 而列表实际画到**真正的屏幕底**。差的正是 `safeAreaInsets.bottom`（Home 指示条高）。
                     // 不补这段，最新消息会被顶少一截、落到输入栏后面（用户实测：冷启动跑到最底）。
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom }
-                        action: { listBottomY = $0 }
+                    // 列表与输入栏都用 global，分屏时同一窗口内的差值仍然成立。
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.frame(in: .global).maxY + $0.safeAreaInsets.bottom
+                    } action: { listBottomY = $0 }
 
                 jumpButtons
                     .padding(.trailing, 14)
                     .padding(.bottom, bottomInset + 12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .frame(width: chatColumnWidth)
+                    .frame(maxWidth: chatColumnMaxWidth, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea(.all, edges: .bottom)
 
                 // 悬浮输入栏。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
@@ -105,15 +241,32 @@ struct ChatScreen: View {
                         onPickMention: { store.notePickedMention($0) }
                     )
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTopY = $0 }
+                .frame(width: chatColumnWidth)
+                .frame(maxWidth: chatColumnMaxWidth)
+                .frame(maxWidth: .infinity)
+                // 自己按窗口坐标抬到键盘上方，避免系统安全区在横屏分栏里少抬一截、输入栏被拉宽。
+                .padding(.bottom, keyboardOverlap)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .global).minY
+                } action: { composerTopY = $0 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatCanvasWidth = $0 }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarInset = $0 }
+            .onReceive(
+                NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)
+            ) { note in
+                updateKeyboardOverlap(note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardOverlap = 0
+            }
             .chatNavigationBarBackground()
             .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
-                            isShowingNotifications = true
+                            openNotifications()
                         } label: {
                             Image(systemName: "bell")
                         }
@@ -125,7 +278,9 @@ struct ChatScreen: View {
                 .sheet(isPresented: $isShowingGallery) {
                     GalleryView(store: store)
                 }
-                .fullScreenCover(isPresented: $isShowingListen) { ListenRoomView(room: store.listen) }
+                .fullScreenCover(isPresented: $isShowingListen) {
+                    ListenRoomView(room: store.listen, onClose: nil)
+                }
                 .sheet(isPresented: $isShowingNotifications, onDismiss: performPendingJump) {
                     NotificationsSheet(store: store) { messageId in
                         pendingSheetJumpID = messageId
@@ -152,21 +307,6 @@ struct ChatScreen: View {
                 )) {
                     Button("好", role: .cancel) { sendNotice = nil }
                 }
-        }
-        // 用户资料卡：自身窗口内的浮动玻璃覆盖层。
-        .overlay {
-            if let target = profileTarget {
-                UserProfileCard(
-                    uid: target.uid,
-                    fallbackName: target.name,
-                    isBlocked: store.isBlocked(target.uid),
-                    canBlock: target.uid != store.currentUID,
-                    load: { await store.userProfile(uid: $0) },
-                    onToggleBlock: { store.setBlocked(target.uid, !store.isBlocked(target.uid)) },
-                    onOpenBangumi: { url in openURL(url); profileTarget = nil },
-                    onDismiss: { profileTarget = nil }
-                )
-            }
         }
     }
 
@@ -228,6 +368,26 @@ struct ChatScreen: View {
             atTop: atTop,
             highlight: highlight
         )
+    }
+
+    private func openNotifications() {
+        if usesPadLayout { padSelection = .notifications } else { isShowingNotifications = true }
+    }
+
+    private func openSearch() {
+        if usesPadLayout { padSelection = .search } else { isShowingSearch = true }
+    }
+
+    private func openGallery() {
+        if usesPadLayout { padSelection = .gallery } else { isShowingGallery = true }
+    }
+
+    private func openListen() {
+        if usesPadLayout { padSelection = .listen } else { isShowingListen = true }
+    }
+
+    private func openSettings() {
+        if usesPadLayout { padSelection = .settings } else { isShowingSettings = true }
     }
 
     /// sheet 关闭后再跳。
@@ -353,25 +513,25 @@ struct ChatScreen: View {
     private var accountMenu: some View {
         Menu {
             Button {
-                isShowingSearch = true
+                openSearch()
             } label: {
                 Label("搜索消息", systemImage: "magnifyingglass")
             }
 
             Button {
-                isShowingGallery = true
+                openGallery()
             } label: {
                 Label("图片墙", systemImage: "photo.on.rectangle")
             }
 
             Button {
-                isShowingListen = true
+                openListen()
             } label: {
                 Label(store.listen.isListening ? "一起听（收听中）" : "一起听", systemImage: "headphones")
             }
 
             Button {
-                isShowingSettings = true
+                openSettings()
             } label: {
                 Label("设置", systemImage: "gearshape")
             }

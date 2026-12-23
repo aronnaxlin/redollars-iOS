@@ -209,7 +209,7 @@ struct MessageList: UIViewRepresentable {
         private nonisolated(unsafe) var imageSizeObserver: NSObjectProtocol?
         private nonisolated(unsafe) var textStyleObserver: NSObjectProtocol?
         private nonisolated(unsafe) var keyboardObserver: NSObjectProtocol?
-        /// Top of the keyboard in screen coordinates; nil while it is hidden.
+        /// Top of the keyboard in the table's window coordinates; nil while it is hidden.
         private var keyboardTop: CGFloat?
 
         init(
@@ -235,9 +235,8 @@ struct MessageList: UIViewRepresentable {
             ) { [weak self] note in
                 let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
                 MainActor.assumeIsolated {
-                    guard let self, let end else { return }
-                    let screen = self.tableView?.window?.screen.bounds.height ?? .greatestFiniteMagnitude
-                    self.keyboardTop = end.minY < screen - 1 ? end.minY : nil
+                    guard let self, let end, let window = self.tableView?.window else { return }
+                    self.keyboardTop = KeyboardGeometry.visibleTop(ofScreenKeyboard: end, in: window)
                 }
             }
             // 首次长按别在动画开头同步解码表情动图。
@@ -702,7 +701,7 @@ struct MessageList: UIViewRepresentable {
                 content: menuActions.content(for: message, currentUID: currentUID))
             overlay.onClosed = { [weak self] in self?.menuOverlay = nil }
             menuOverlay = overlay
-            let keyboard = keyboardTop.map { window.convert(CGPoint(x: 0, y: $0), from: nil).y }
+            let keyboard = keyboardTop
             overlay.present(in: window, pressedAt: tableView.convert(point, to: window), bottomLimit: keyboard)
         }
 

@@ -3,6 +3,8 @@ import SwiftUI
 /// The listen-together room. Layout adapted from MusicGo's PlayerView (see NOTICE.md).
 struct ListenRoomView: View {
     let room: ListenRoom
+    /// 侧栏嵌入时由外层切回聊天；全屏 cover 仍走系统 dismiss。
+    var onClose: (() -> Void)?
 
     private enum Panel { case artwork, lyrics, queue }
 
@@ -48,7 +50,9 @@ struct ListenRoomView: View {
 
     private var header: some View {
         HStack {
-            Button("收起", systemImage: "chevron.down") { dismiss() }
+            Button("收起", systemImage: "chevron.down") {
+                if let onClose { onClose() } else { dismiss() }
+            }
                 .frame(width: 44, height: 44)
             Spacer()
             Button { isShowingListeners = true } label: {
