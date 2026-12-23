@@ -16,7 +16,7 @@ struct ComposerFormatBarEditActions {
 ///
 /// 布局对照 preact PR #13 并采用原生 iOS 语义样式：
 /// - 主按钮行：`mask` | `b` `i` `u` `s` `code` | `link`，已生效标签以 `.tint` 柔底高亮；
-/// - 编辑行：粘贴、拷贝、剪切、全选（系统编辑菜单在格式栏可见时隐藏）；
+/// - 编辑行：粘贴、拷贝、剪切、全选图标，尺寸与格式按钮一致（系统编辑菜单在格式栏可见时隐藏）；
 /// - 链接行：返回 | URL 输入框（`.keyboardType(.URL)`）| 确认。
 struct InlineFormatterBar: View {
 
@@ -43,7 +43,7 @@ struct InlineFormatterBar: View {
                     mainRow
                         .frame(height: 36)
                     editRow
-                        .frame(height: 32)
+                        .frame(height: 36)
                 }
             }
         }
@@ -67,10 +67,30 @@ struct InlineFormatterBar: View {
 
     private var editRow: some View {
         HStack(spacing: 2) {
-            editButton(title: "粘贴", enabled: editActions.canPaste, action: editActions.paste)
-            editButton(title: "拷贝", enabled: editActions.canCopy, action: editActions.copy)
-            editButton(title: "剪切", enabled: editActions.canCut, action: editActions.cut)
-            editButton(title: "全选", enabled: editActions.canSelectAll, action: editActions.selectAll)
+            editButton(
+                systemImage: "doc.on.clipboard",
+                label: "粘贴",
+                enabled: editActions.canPaste,
+                action: editActions.paste
+            )
+            editButton(
+                systemImage: "doc.on.doc",
+                label: "拷贝",
+                enabled: editActions.canCopy,
+                action: editActions.copy
+            )
+            editButton(
+                systemImage: "scissors",
+                label: "剪切",
+                enabled: editActions.canCut,
+                action: editActions.cut
+            )
+            editButton(
+                systemImage: "selection.pin.in.out",
+                label: "全选",
+                enabled: editActions.canSelectAll,
+                action: editActions.selectAll
+            )
         }
     }
 
@@ -96,17 +116,22 @@ struct InlineFormatterBar: View {
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
-    private func editButton(title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func editButton(
+        systemImage: String,
+        label: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
-                .frame(maxWidth: .infinity, minHeight: 30)
+                .frame(maxWidth: .infinity, minHeight: 34)
                 .contentShape(.rect(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(!enabled)
-        .accessibilityLabel(title)
+        .accessibilityLabel(label)
     }
 
     private var linkTriggerButton: some View {
