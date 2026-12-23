@@ -2,18 +2,17 @@ import UIKit
 
 /// TextKit1 自绘文本视图。
 ///
-/// ⚠️ **配置必须与 `TextMeasure.size` 逐项一致**（lineFragmentPadding=0、
-/// usesFontLeading=false、byWordWrapping、容器宽 = 测量时的 containerWidth）——
-/// 这是「测高 == 渲染」的另一半。任何一边改配置都要同步另一边。
+/// ⚠️ **配置必须与 `TextMeasure.size` 逐项一致**（共用 `TextMeasure.makeStack()`、
+/// 容器宽 = 测量时的 containerWidth）—— 这是「测高 == 渲染」的另一半。
 ///
 /// 行内表情（`SmileyAttachment`）在这里异步加载：**只换图、不改 bounds** →
 /// 行高恒定；宽高比首次学到经 `ImageNaturalSizeCache.record` 发通知，
 /// 由列表对该行定点重排（见 MessageList）。
 final class TextKitView: UIView {
 
-    private let storage = NSTextStorage()
-    private let layoutManager = NSLayoutManager()
-    private let container = NSTextContainer()
+    private let storage: NSTextStorage
+    private let layoutManager: NSLayoutManager
+    private let container: NSTextContainer
 
     private var loadTasks: [Task<Void, Never>] = []
     /// 行内表情的**叠加视图**：NSTextAttachment 只占位（不画图），真正的动图由这些
@@ -21,16 +20,14 @@ final class TextKitView: UIView {
     private var attachmentViews: [UIImageView] = []
 
     override init(frame: CGRect) {
+        let stack = TextMeasure.makeStack()
+        storage = stack.storage
+        layoutManager = stack.layoutManager
+        container = stack.container
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
         contentMode = .redraw
-        layoutManager.usesFontLeading = false
-        container.lineFragmentPadding = 0
-        container.maximumNumberOfLines = 0
-        container.lineBreakMode = .byWordWrapping
-        layoutManager.addTextContainer(container)
-        storage.addLayoutManager(layoutManager)
     }
 
     @available(*, unavailable)
