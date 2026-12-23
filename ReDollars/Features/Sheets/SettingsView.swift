@@ -12,6 +12,8 @@ struct SettingsView: View {
     @State private var showAuthHelp = false
     @State private var selfProfile: UserProfile?
     @AppStorage(ChatBackgroundMode.storageKey) private var backgroundMode = ChatBackgroundMode.defaultMode
+    @AppStorage(ComposerLayoutMode.storageKey) private var composerLayoutRaw =
+        ComposerLayoutMode.defaultMode.rawValue
 
     var body: some View {
         List {
@@ -177,13 +179,29 @@ struct SettingsView: View {
         .presentationDetents([.medium, .large])
     }
 
+    private var composerLayoutBinding: Binding<ComposerLayoutMode> {
+        Binding(
+            get: { ComposerLayoutMode.resolve(composerLayoutRaw) },
+            set: { composerLayoutRaw = $0.rawValue }
+        )
+    }
+
     private var appearanceSection: some View {
-        Section("外观") {
+        Section {
             Picker("主题背景", selection: $backgroundMode) {
                 ForEach(ChatBackgroundMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
+            Picker("输入栏布局", selection: composerLayoutBinding) {
+                ForEach(ComposerLayoutMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+        } header: {
+            Text("外观")
+        } footer: {
+            Text("仅保存在本设备，不同步到云端。")
         }
     }
 

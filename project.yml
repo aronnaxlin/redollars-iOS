@@ -51,9 +51,6 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    scheme:
-      testTargets:
-        - ReDollarsTests
     preBuildScripts:
       - name: SwiftLint
         basedOnDependencyAnalysis: false
@@ -75,15 +72,27 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
 
+  ReDollarsUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ReDollarsUITests]
+    dependencies:
+      - target: ReDollars
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   ReDollars:
     build:
       targets:
         ReDollars: all
         ReDollarsTests: [test]
+        ReDollarsUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - ReDollarsTests
+        - ReDollarsUITests
