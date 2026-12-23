@@ -1,7 +1,5 @@
 import MelismaKit
-import MelismaKitSwiftUI
 import SwiftUI
-import UIKit
 
 /// MelismaKit draws scrolling and highlighting at display rate; this fetches lyrics and keeps time.
 /// Adapted from MusicGo's LyricsModel.
@@ -15,28 +13,26 @@ final class ListenLyricsModel {
     private(set) var phase = Phase.loading
     private(set) var isOverridden = false
     private(set) var offset = 0.0
+    private(set) var configuration: LyricsConfiguration
 
-    @ObservationIgnored let surface = MelismaKit.LyricsView(frame: .zero)
+    @ObservationIgnored let controller = LyricsController()
     @ObservationIgnored private let room: ListenRoom
     @ObservationIgnored private var track: ListenTrack?
 
     init(room: ListenRoom) {
         self.room = room
         var style = LyricsConfiguration()
-        style.fontSize = 28
-        style.palette.mainInactive = LyricsColor(1, 1, 1, alpha: 0.4)
-        style.palette.lineTimingInactive = LyricsColor(1, 1, 1, alpha: 0.4)
-        style.palette.translation = LyricsColor(1, 1, 1, alpha: 0.6)
-        style.palette.lineTimingSubInactive = LyricsColor(1, 1, 1, alpha: 0.6)
-        if UIAccessibility.isReduceMotionEnabled {
-            style.spring = false
-            style.blur = false
-            style.scale = false
-            style.emphasis = false
-            style.highlightMode = .discrete
-        }
-        surface.configuration = style
-        surface.accessibilityLabel = "歌词"
+        style.typography.fontSize = 28
+        var palette = LyricsPalette.dark
+        palette.mainInactive = LyricsColor(1, 1, 1, alpha: 0.4)
+        palette.lineTimingInactive = LyricsColor(1, 1, 1, alpha: 0.4)
+        palette.secondary = LyricsColor(1, 1, 1, alpha: 0.6)
+        palette.lineTimingSecondary = LyricsColor(1, 1, 1, alpha: 0.6)
+        style.appearance.palette = palette
+        // The panel already masks the lyric edges; keep MelismaKit from fading them twice.
+        style.effects.topEdgeFadeFraction = 0
+        style.effects.bottomEdgeFadeFraction = 0
+        configuration = style
     }
 
     func load(_ track: ListenTrack, force: Bool = false) async {
@@ -55,11 +51,16 @@ final class ListenLyricsModel {
 
     private func show(_ lyrics: ListenLyrics, isOverridden: Bool) {
         self.isOverridden = isOverridden
-        surface.configuration.timing.trackOffset = -offset
+        configuration.behavior.timing.trackOffset = -offset
         if lyrics.status == .found, lyrics.isSynced {
-            surface.install(document: LyricsDocument(lyrics), time: room.lyricsPosition, playing: isMoving)
+            let duration = track?.duration
+            controller.install(
+                document: LyricsDocument(lyrics, mediaDuration: duration),
+                mediaDuration: duration,
+                time: room.lyricsPosition,
+                playing: isMoving)
         } else {
-            surface.clear()
+            controller.clear()
         }
         phase = .loaded(lyrics)
     }
@@ -68,7 +69,7 @@ final class ListenLyricsModel {
         guard let track else { return }
         offset = (value * 10).rounded() / 10
         ListenLyricsPreferences.setOffset(offset, for: track)
-        surface.configuration.timing.trackOffset = -offset
+        configuration.behavior.timing.trackOffset = -offset
     }
 
     func choose(_ record: LRCLIBRecord?) async {
@@ -80,14 +81,14 @@ final class ListenLyricsModel {
     var searchQuery: String { track.map { "\($0.title) \($0.artistText)" } ?? "" }
 
     func synchronize() {
-        surface.synchronize(time: room.lyricsPosition, playing: isMoving, motion: .cascade)
+        controller.synchronize(time: room.lyricsPosition, playing: isMoving)
     }
 
     private var isMoving: Bool { room.current != nil && room.player.state != .loading }
 }
 
 extension LyricsDocument {
-    init(_ lyrics: ListenLyrics) {
+    init(_ lyrics: ListenLyrics, mediaDuration: Double? = nil) {
         let lines = lyrics.lines.filter { !$0.text.isEmpty }.sorted { $0.atMs < $1.atMs }
         func range(_ start: Int, _ end: Int) -> LyricRange {
             LyricRange(Double(start) / 1000, Double(max(start, end)) / 1000)
@@ -96,14 +97,12 @@ extension LyricsDocument {
             let end = max(line.endMs, line.atMs + 500)
             return LyricGroup(
                 main: MelismaKit.LyricLine(
-                    id: "\(index)", range: range(line.atMs, end),
-                    words: [LyricWord(id: "\(index)-0", text: line.text, range: range(line.atMs, end))],
+                    sourceID: "\(index)", range: range(line.atMs, end),
+                    text: line.text,
                     translations: line.translation.isEmpty
-                        ? [] : [LyricTextLayer(language: "zh-Hans", text: line.translation)],
-                    isWordTimed: false))
+                        ? [] : [LyricTextLayer(language: "zh-Hans", text: line.translation)]))
         }
-        self.init(groups: groups, title: "", duration: groups.map(\.main.range.end).max() ?? 0, diagnostics: [],
-                  timingMode: .line)
+        self.init(groups: groups, title: "", mediaDuration: mediaDuration, declaredTimingMode: .line)
     }
 }
 
@@ -187,7 +186,8 @@ struct ListenLyricsPanel: View {
             }
             .scrollIndicators(.hidden)
         case .loaded:
-            MelismaKitViewRepresentable(view: model.surface)
+            LyricsPlayer(controller: model.controller, configuration: model.configuration)
+                .accessibilityLabel("歌词")
                 .mask {
                     LinearGradient(
                         stops: [
