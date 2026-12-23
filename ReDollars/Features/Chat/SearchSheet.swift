@@ -8,6 +8,8 @@ struct SearchSheet: View {
     let store: ChatStore
     /// 点结果时跳转到该 messageId（关闭 sheet 后由 ChatScreen 执行滚动）。
     var onJumpToMessage: (Int64) -> Void
+    /// 侧栏嵌入时不显示「关闭」，点结果也不 dismiss sheet。
+    var showsDismissButton = true
     @Environment(\.dismiss) private var dismiss
 
     @State private var query = ""
@@ -41,8 +43,10 @@ struct SearchSheet: View {
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
+                if showsDismissButton {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("关闭") { dismiss() }
+                    }
                 }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索消息")
@@ -60,7 +64,7 @@ struct SearchSheet: View {
     private func resultList(_ results: [MessageDTO]) -> some View {
         List(results) { message in
             Button {
-                dismiss()
+                if showsDismissButton { dismiss() }
                 onJumpToMessage(message.id.value)
             } label: {
                 HStack(alignment: .top, spacing: 12) {

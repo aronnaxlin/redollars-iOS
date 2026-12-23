@@ -8,6 +8,8 @@ import SwiftUI
 struct GalleryView: View {
 
     let store: ChatStore
+    /// 侧栏嵌入时不显示「完成」。
+    var showsDismissButton = true
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Pick?
 
@@ -53,8 +55,10 @@ struct GalleryView: View {
             .navigationTitle("图片墙")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                if showsDismissButton {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") { dismiss() }
+                    }
                 }
             }
         }

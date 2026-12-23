@@ -8,6 +8,8 @@ struct NotificationsSheet: View {
     @Bindable var store: ChatStore
     /// 点击通知时跳转（messageId）。
     var onJumpToMessage: ((Int64) -> Void)?
+    /// 侧栏嵌入时不显示「关闭」，点通知也不 dismiss sheet。
+    var showsDismissButton = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -26,7 +28,7 @@ struct NotificationsSheet: View {
                                 // 标记已读 + 跳转 + 关闭
                                 Task {
                                     await store.markNotificationRead(id: notification.id)
-                                    dismiss()
+                                    if showsDismissButton { dismiss() }
                                     onJumpToMessage?(notification.messageId)
                                 }
                             }
@@ -38,8 +40,10 @@ struct NotificationsSheet: View {
             .navigationTitle("通知 (\(store.notifications.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
+                if showsDismissButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("关闭") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if !store.notifications.isEmpty {

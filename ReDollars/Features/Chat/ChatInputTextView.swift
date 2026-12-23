@@ -192,10 +192,37 @@ final class ChatInputController {
 /// 捕获用户点击输入框本身的手势，用于退出 `Aa` 保留选区态。
 final class ComposerUITextView: UITextView {
     var onTouchBegan: (@MainActor () -> Void)?
+    /// 硬件 Shift 是否按下。Shift-Return 插入换行，不发送。
+    private(set) var shiftHeld = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         onTouchBegan?()
         super.touchesBegan(touches, with: event)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        updateShift(presses, held: true)
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        updateShift(presses, held: false)
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        updateShift(presses, held: false)
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func updateShift(_ presses: Set<UIPress>, held: Bool) {
+        for press in presses {
+            guard let key = press.key else { continue }
+            if key.modifierFlags.contains(.shift) || key.keyCode == .keyboardLeftShift
+                || key.keyCode == .keyboardRightShift {
+                shiftHeld = held
+            }
+        }
     }
 
     func dismissEditMenu() {
@@ -232,6 +259,9 @@ struct ChatInputTextView: UIViewRepresentable {
     var onTouchInEditor: @MainActor () -> Void = {}
     /// 仅 DEBUG 预览使用的静态选区高亮（生产态为 `nil`）。
     var previewHighlightRange: NSRange?
+    /// 硬件键盘 Return：能发则发送。软件键盘仍插入换行。
+    var onHardwareReturn: () -> Void = {}
+    var canSendOnReturn: () -> Bool = { false }
 
     func makeUIView(context: Context) -> ComposerUITextView {
         let view = ComposerUITextView()
@@ -383,6 +413,24 @@ struct ChatInputTextView: UIViewRepresentable {
 
         func handleTouchBegan() {
             parent.onTouchInEditor()
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            let send = ComposerReturnKey.shouldSend(
+                replacement: text,
+                hasMarkedText: textView.markedTextRange != nil,
+                hardwareKeyboard: HardwareKeyboard.isAttached,
+                shiftHeld: (textView as? ComposerUITextView)?.shiftHeld == true
+            )
+            guard send else { return true }
+            if parent.canSendOnReturn() {
+                parent.onHardwareReturn()
+            }
+            return false
         }
 
         func textViewDidChange(_ textView: UITextView) {
