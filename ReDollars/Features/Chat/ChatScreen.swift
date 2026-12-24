@@ -54,6 +54,9 @@ struct ChatScreen: View {
     @State private var scrollTracker = ScrollTracker()
 
     @State private var topBarInset: CGFloat = 0
+    /// Keyboard overlap and resting home-indicator inset for this window.
+    /// The composer ignores SwiftUI's keyboard lift and sits on `keyboardOverlap.clearance`.
+    @StateObject private var keyboardOverlap = KeyboardOverlapModel()
 
     // 悬浮输入栏几何测量：列表底缘（屏幕底）与输入栏顶端（全局坐标），差值即列表底部内边距。
     @State private var listBottomY: CGFloat = 0
@@ -203,10 +206,13 @@ struct ChatScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .ignoresSafeArea(.all, edges: .bottom)
 
-                // 悬浮输入栏。**不忽略键盘** → 随键盘上浮；量其顶端算 bottomInset。
-                // 打字指示器不再占输入栏上方 —— 挪进了标题胶囊（见 titleCapsule）。
-                VStack(spacing: 0) {
-                    ChatComposer(
+                // 悬浮输入栏。忽略键盘安全区，底边钉在
+                // max(本窗口键盘重叠, 静止底部安全区)。格式栏、回复条、提及和表情面板只向上长。
+                ComposerWindowPin(
+                    clearance: keyboardOverlap.clearance,
+                    columnWidth: chatColumnWidth,
+                    animationDuration: keyboardOverlap.animationDuration,
+                    content: ChatComposer(
                         text: $draft,
                         showSmilies: $showSmilies,
                         isSending: isSending,
@@ -220,14 +226,16 @@ struct ChatScreen: View {
                         mentionCandidates: store.mentionCandidates,
                         onMentionQuery: { store.updateMentionQuery($0) },
                         onPickMention: { store.notePickedMention($0) }
-                    )
-                }
-                .frame(width: chatColumnWidth)
-                .frame(maxWidth: chatColumnMaxWidth)
-                .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.frame(in: .global).minY
-                } action: { composerTopY = $0 }
+                    ),
+                    onTopChange: { composerTopY = $0 }
+                )
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .background {
+                KeyboardOverlapReader(model: keyboardOverlap)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatCanvasWidth = $0 }
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarInset = $0 }

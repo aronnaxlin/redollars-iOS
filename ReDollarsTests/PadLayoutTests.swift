@@ -36,4 +36,10 @@ struct PadLayoutTests {
         #expect(PadChatColumn.width(available: 600, padLayout: true) == 600)
         #expect(PadChatColumn.width(available: 1056, padLayout: false) == 1056)
     }
+
+    @Test func composerClearanceUsesTheLargerBottomInset() {
+        #expect(KeyboardGeometry.bottomClearance(keyboardOverlap: 0, restingBottomSafeArea: 34) == 34)
+        #expect(KeyboardGeometry.bottomClearance(keyboardOverlap: 336, restingBottomSafeArea: 34) == 336)
+        #expect(KeyboardGeometry.bottomClearance(keyboardOverlap: 20, restingBottomSafeArea: 34) == 34)
+    }
 }
