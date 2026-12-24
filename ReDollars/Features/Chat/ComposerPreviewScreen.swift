@@ -54,6 +54,7 @@ struct ComposerPreviewScreen: View {
     @State private var text: String
     @State private var showSmilies = false
     @State private var formatter: ComposerFormatterState
+    @StateObject private var keyboardOverlap = KeyboardOverlapModel()
 
     init(mode: ComposerPreviewMode) {
         self.mode = mode
@@ -89,23 +90,35 @@ struct ComposerPreviewScreen: View {
             ZStack(alignment: .bottom) {
                 ChatBackgroundView()
 
-                ChatComposer(
-                    text: $text,
-                    showSmilies: $showSmilies,
-                    isSending: false,
-                    uploadToken: nil,
-                    replyTarget: nil,
-                    isEditing: false,
-                    onCancelReply: {},
-                    onCancelEdit: {},
-                    onTyping: {},
-                    onSend: { _ in },
-                    mentionCandidates: [],
-                    onMentionQuery: { _ in },
-                    onPickMention: { _ in },
-                    layoutOverride: mode == .singleRowKeyboard ? .single : .double,
-                    externalFormatter: formatter
+                ComposerWindowPin(
+                    clearance: keyboardOverlap.clearance,
+                    columnWidth: nil,
+                    animationDuration: keyboardOverlap.animationDuration,
+                    content: ChatComposer(
+                        text: $text,
+                        showSmilies: $showSmilies,
+                        isSending: false,
+                        uploadToken: nil,
+                        replyTarget: nil,
+                        isEditing: false,
+                        onCancelReply: {},
+                        onCancelEdit: {},
+                        onTyping: {},
+                        onSend: { _ in },
+                        mentionCandidates: [],
+                        onMentionQuery: { _ in },
+                        onPickMention: { _ in },
+                        layoutOverride: mode == .singleRowKeyboard ? .single : .double,
+                        externalFormatter: formatter
+                    )
                 )
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .background {
+                KeyboardOverlapReader(model: keyboardOverlap)
             }
             .chatNavigationBarBackground()
             .navigationBarTitleDisplayMode(.inline)
