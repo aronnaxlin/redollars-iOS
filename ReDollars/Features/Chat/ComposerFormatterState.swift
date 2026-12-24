@@ -27,9 +27,16 @@ struct ComposerFormatEditEffect: Equatable, Sendable {
 @Observable
 final class ComposerFormatterState {
 
-    private(set) var isVisible = false
+    private(set) var isVisible = false {
+        didSet { syncPresentedRow() }
+    }
     private(set) var isManualOpen = false
-    private(set) var isLinkMode = false
+    private(set) var isLinkMode = false {
+        didSet { syncPresentedRow() }
+    }
+    /// 面板上画的是链接行还是格式按钮。只在可见时跟随 `isLinkMode`，
+    /// 从链接行直接收起时画面保持链接行淡出，不会中途换成另一排按钮。
+    private(set) var showsLinkRow = false
     private(set) var activeTags: Set<BBCodeFormatTag> = []
     var linkURL = ""
 
@@ -126,12 +133,12 @@ final class ComposerFormatterState {
         isPreservingManualSelection = false
         previewHighlightRange = nil
         activeTags = []
+        if !isManualOpen {
+            isVisible = false
+        }
         if isLinkMode {
             isLinkMode = false
             linkURL = ""
-        }
-        if !isManualOpen {
-            isVisible = false
         }
     }
 
@@ -321,6 +328,10 @@ final class ComposerFormatterState {
     }
 
     // MARK: - 内部工具
+
+    private func syncPresentedRow() {
+        if isVisible, showsLinkRow != isLinkMode { showsLinkRow = isLinkMode }
+    }
 
     private func save(selection: NSRange?, text: String) {
         savedSelection = selection

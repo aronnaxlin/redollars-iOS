@@ -144,6 +144,21 @@ final class ChatInputController {
         return true
     }
 
+    /// 发送或程序清空时调用。组字保护不能挡住这一步，否则未提交的拼音会留在输入框里，
+    /// 下一次 `textViewDidChange` 再把旧字写回绑定。
+    func clearComposer() {
+        guard let textView else { return }
+        isApplyingProgrammaticEdit = true
+        defer { isApplyingProgrammaticEdit = false }
+        if textView.markedTextRange != nil {
+            textView.unmarkText()
+        }
+        if !(textView.text ?? "").isEmpty {
+            textView.text = ""
+        }
+        textView.selectedRange = NSRange(location: 0, length: 0)
+    }
+
     @discardableResult
     func applyEdit(text: String, selection: NSRange, focus: Bool) -> Bool {
         // 组字期间绝不主动 unmarkText() 或覆盖文本，避免强行提交或清掉输入法候选。
@@ -236,7 +251,6 @@ struct ChatInputTextView: UIViewRepresentable {
 
     @Binding var text: String
 
-    let isEnabled: Bool
     /// 超过这个行数就在内部滚动，不再长高。
     let maxLines: Int
     /// 可选命令控制器（供内联格式栏读写选区与焦点）。
@@ -298,13 +312,12 @@ struct ChatInputTextView: UIViewRepresentable {
             view.dismissEditMenu()
         }
 
-        // ⚠️ 组字期间绝不回写 —— 会打断输入法
-        if view.markedTextRange == nil {
+        // 组字期间不回写，避免打断候选。绑定已被清空时除外：那是发送或程序清空，
+        // 不是输入法还在组字。空绑定配上残留 marked text 时，下一次编辑会把旧字写回绑定。
+        if text.isEmpty {
+            clearComposerText(on: view)
+        } else if view.markedTextRange == nil {
             syncText(on: view, coordinator: context.coordinator)
-        }
-
-        if view.isEditable != isEnabled {
-            view.isEditable = isEnabled
         }
 
         // 补全插入：token 变化时把光标处 `@query` 换成 `@username `（一次）。
@@ -354,6 +367,18 @@ struct ChatInputTextView: UIViewRepresentable {
 
         if view.text != text {
             view.text = text
+        }
+    }
+
+    private func clearComposerText(on view: ComposerUITextView) {
+        if view.markedTextRange != nil {
+            view.unmarkText()
+        }
+        if !(view.text ?? "").isEmpty {
+            view.text = ""
+        }
+        if view.selectedRange != NSRange(location: 0, length: 0) {
+            view.selectedRange = NSRange(location: 0, length: 0)
         }
     }
 

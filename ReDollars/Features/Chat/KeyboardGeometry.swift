@@ -169,20 +169,24 @@ struct KeyboardOverlapReader: UIViewRepresentable {
 /// SwiftUI may still shorten the chat for the keyboard. This host places the
 /// stack from the window bottom, so that lift is not added on top of the
 /// clearance. The stack grows upward; its bottom edge stays on the clearance.
+///
+/// The hosting view keeps a constant window-sized frame and SwiftUI aligns the
+/// content to its bottom edge. It must not be resized to fit the content: UIKit
+/// would apply the new height at once while SwiftUI is still animating the old
+/// layout, and the hosting controller centres that smaller content, so every
+/// control jumps by half the height change and drifts back.
 struct ComposerWindowPin<Content: View>: UIViewRepresentable {
     var clearance: CGFloat
     var columnWidth: CGFloat?
     var animationDuration: Double
     var content: Content
     var onTopChange: (CGFloat) -> Void = { _ in }
-    var onBottomChange: (CGFloat) -> Void = { _ in }
 
     func makeUIView(context: Context) -> ComposerPinView {
         let view = ComposerPinView()
         view.onTopChange = onTopChange
-        view.onBottomChange = onBottomChange
         view.update(
-            content: AnyView(content),
+            content: content,
             clearance: clearance,
             columnWidth: columnWidth,
             animationDuration: 0
@@ -192,9 +196,8 @@ struct ComposerWindowPin<Content: View>: UIViewRepresentable {
 
     func updateUIView(_ view: ComposerPinView, context: Context) {
         view.onTopChange = onTopChange
-        view.onBottomChange = onBottomChange
         view.update(
-            content: AnyView(content),
+            content: content,
             clearance: clearance,
             columnWidth: columnWidth,
             animationDuration: animationDuration
@@ -203,18 +206,15 @@ struct ComposerWindowPin<Content: View>: UIViewRepresentable {
 
     final class ComposerPinView: UIView {
         var onTopChange: ((CGFloat) -> Void)?
-        var onBottomChange: ((CGFloat) -> Void)?
 
-        private let host = ComposerHostController(rootView: AnyView(EmptyView()))
+        private let host = UIHostingController(rootView: AnyView(EmptyView()))
         private var clearance: CGFloat = 0
         private var columnWidth: CGFloat?
         private var animationDuration: Double = 0
-        private var laidOutClearance: CGFloat = -1
-        private var laidOutHeight: CGFloat = -1
-        private var positioning = false
+        private var contentHeight: CGFloat = 0
+        private var hasPositioned = false
         private var pendingAnimation = false
         private var lastReportedTop: CGFloat = -1
-        private var lastReportedBottom: CGFloat = -1
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -222,15 +222,8 @@ struct ComposerWindowPin<Content: View>: UIViewRepresentable {
             clipsToBounds = false
             isOpaque = false
             host.view.backgroundColor = .clear
-            host.safeAreaRegions = .container
-            host.sizingOptions = .intrinsicContentSize
-            host.onContentLayout = { [weak self] in
-                guard let self else { return }
-                let height = self.host.view.intrinsicContentSize.height
-                if height > 1, abs(height - self.laidOutHeight) > 0.5 {
-                    self.setNeedsLayout()
-                }
-            }
+            // The frame already encodes the clearance; safe-area insets would move the content again.
+            host.safeAreaRegions = []
             addSubview(host.view)
         }
 
@@ -254,23 +247,37 @@ struct ComposerWindowPin<Content: View>: UIViewRepresentable {
             positionComposer(animated: animated)
         }
 
+        /// The area the composer draws in. The rest of the hosting view is empty and passes touches through.
+        private var contentFrame: CGRect {
+            let frame = host.view.frame
+            return CGRect(x: frame.minX, y: frame.maxY - contentHeight, width: frame.width, height: contentHeight)
+        }
+
         override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-            host.view.frame.contains(point)
+            contentFrame.contains(point)
         }
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            guard host.view.frame.contains(point) else { return nil }
+            guard contentFrame.contains(point) else { return nil }
             let local = convert(point, to: host.view)
             return host.view.hitTest(local, with: event) ?? host.view
         }
 
         func update(
-            content: AnyView,
+            content: some View,
             clearance: CGFloat,
             columnWidth: CGFloat?,
             animationDuration: Double
         ) {
-            host.rootView = content
+            host.rootView = AnyView(
+                content
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [weak self] height in
+                        self?.contentHeight = height
+                        self?.reportTop()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            )
             let clearanceChanged = abs(clearance - self.clearance) > 0.5
             self.clearance = clearance
             self.columnWidth = columnWidth
@@ -309,75 +316,48 @@ struct ComposerWindowPin<Content: View>: UIViewRepresentable {
             }
         }
 
-        private func positionComposer(animated: Bool) {
-            guard !positioning, let window, bounds.width > 1 else { return }
-            positioning = true
-            defer { positioning = false }
+        /// Resting on the home-indicator inset until the first keyboard-model value arrives.
+        private func effectiveClearance(in window: UIWindow) -> CGFloat {
+            max(clearance, KeyboardGeometry.restingBottomSafeArea(of: window))
+        }
 
+        private func positionComposer(animated: Bool) {
+            guard let window, bounds.width > 1 else { return }
             let width = min(columnWidth ?? bounds.width, bounds.width)
-            // Read the height SwiftUI already laid out. Calling sizeThatFits here
-            // re-enters the view graph and spins updateUIView.
-            var height = host.view.intrinsicContentSize.height
-            if height < 1 || height > 2000 {
-                height = host.view.bounds.height
-            }
-            height = max(height, 1)
             let windowBottom = convert(CGPoint(x: 0, y: window.bounds.maxY), from: window).y
+            let height = window.bounds.height
             let frame = CGRect(
                 x: (bounds.width - width) / 2,
-                y: windowBottom - clearance - height,
+                y: windowBottom - effectiveClearance(in: window) - height,
                 width: width,
                 height: height
             )
-            let heightChanged = abs(height - laidOutHeight) > 0.5
-            let frameChanged = abs(host.view.frame.minY - frame.minY) > 0.5
-                || abs(host.view.frame.height - frame.height) > 0.5
-                || abs(host.view.frame.width - frame.width) > 0.5
-            if !frameChanged, !animated {
-                laidOutClearance = clearance
-                laidOutHeight = height
-                reportGeometry()
-                return
+            defer {
+                hasPositioned = true
+                reportTop()
             }
-            let apply = {
-                self.host.view.frame = frame
-                self.laidOutClearance = self.clearance
-                self.laidOutHeight = height
-                self.reportGeometry()
-            }
-            if animated, laidOutClearance >= 0, !heightChanged {
+            guard host.view.frame != frame else { return }
+            if animated, hasPositioned {
                 UIView.animate(
                     withDuration: animationDuration,
                     delay: 0,
                     options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
-                    animations: apply
+                    animations: { self.host.view.frame = frame }
                 )
             } else {
-                apply()
+                host.view.frame = frame
             }
         }
 
-        private func reportGeometry() {
-            let frame = host.view.convert(host.view.bounds, to: nil)
-            let top = frame.minY
-            let bottom = frame.maxY
-            guard abs(top - lastReportedTop) > 0.5 || abs(bottom - lastReportedBottom) > 0.5 else { return }
+        private func reportTop() {
+            guard let window, contentHeight > 1 else { return }
+            let top = window.bounds.maxY - effectiveClearance(in: window) - contentHeight
+            guard abs(top - lastReportedTop) > 0.5 else { return }
             lastReportedTop = top
-            lastReportedBottom = bottom
             // Defer so layout does not publish SwiftUI state during a view update.
             DispatchQueue.main.async { [weak self] in
                 self?.onTopChange?(top)
-                self?.onBottomChange?(bottom)
             }
-        }
-    }
-
-    final class ComposerHostController: UIHostingController<AnyView> {
-        var onContentLayout: (() -> Void)?
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            onContentLayout?()
         }
     }
 }

@@ -33,18 +33,23 @@ struct InlineFormatterBar: View {
         .bold, .italic, .underline, .strikethrough, .code
     ]
 
+    /// 换行时旧的一排立刻离场，只让新的淡入。两排交叉淡化会让链接占位字和图标叠在一起。
+    private static let rowSwap = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
+
     var body: some View {
         Group {
-            if formatter.isLinkMode {
+            if formatter.showsLinkRow {
                 linkRow
-                    .frame(height: 36)
+                    .frame(height: ComposerToolsMetrics.rowHeight)
+                    .transition(Self.rowSwap)
             } else {
-                VStack(spacing: 4) {
+                VStack(spacing: ComposerToolsMetrics.rowSpacing) {
                     mainRow
-                        .frame(height: 36)
+                        .frame(height: ComposerToolsMetrics.rowHeight)
                     editRow
-                        .frame(height: 36)
+                        .frame(height: ComposerToolsMetrics.rowHeight)
                 }
+                .transition(Self.rowSwap)
             }
         }
         .disabled(isDisabled)
@@ -105,10 +110,12 @@ struct InlineFormatterBar: View {
                 .font(.system(size: fontSize, weight: .semibold))
                 .foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(
+                .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(isActive ? Color.accentColor.opacity(0.16) : .clear)
-                )
+                        .fill(Color.accentColor.opacity(0.16))
+                        .opacity(isActive ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.16), value: isActive)
+                }
                 .contentShape(.rect(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())

@@ -295,7 +295,7 @@ struct ComposerStateTests {
 
         var syncedDraft = ""
         let binding = Binding(get: { syncedDraft }, set: { syncedDraft = $0 })
-        let inputView = ChatInputTextView(text: binding, isEnabled: true, maxLines: 5, controller: controller)
+        let inputView = ChatInputTextView(text: binding, maxLines: 5, controller: controller)
         let coordinator = inputView.makeCoordinator()
         textView.delegate = coordinator
 
@@ -341,7 +341,7 @@ struct ComposerStateTests {
         let caret = NSRange(location: 2, length: 0)
         textView.selectedRange = caret
 
-        var input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        var input = ChatInputTextView(text: .constant("选中文字"), maxLines: 5)
         input.suppressesSystemEditMenu = false
         let coordinator = input.makeCoordinator()
         coordinator.parent = input
@@ -366,7 +366,7 @@ struct ComposerStateTests {
         let selection = NSRange(location: 0, length: 2)
         textView.selectedRange = selection
 
-        var input = ChatInputTextView(text: .constant("选中文字"), isEnabled: true, maxLines: 5)
+        var input = ChatInputTextView(text: .constant("选中文字"), maxLines: 5)
         input.suppressesSystemEditMenu = false
         let coordinator = input.makeCoordinator()
         coordinator.parent = input
@@ -433,6 +433,125 @@ struct ComposerStateTests {
         window.isHidden = true
     }
 
+    @Test("清空绑定后，即使输入框仍是第一响应者或带着未提交组字，视图也必须跟着清空")
+    func clearingBindingClearsFirstResponderAndMarkedText() throws {
+        let model = ComposerClearProbeModel(text: "HelloClear133")
+        let host = UIHostingController(rootView: ComposerClearProbe(model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        let textView = try #require(Self.findTextView(in: host.view))
+        model.controller.attach(textView)
+        #expect(textView.becomeFirstResponder())
+        #expect(textView.isFirstResponder)
+        #expect(textView.text == "HelloClear133")
+
+        model.text = ""
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(textView.text == "")
+        #expect(model.text == "")
+
+        textView.text = ""
+        textView.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        try #require(textView.markedTextRange != nil)
+        #expect(textView.text == "nihao")
+        model.text = "nihao"
+
+        // 发送路径先清 UITextView，再清绑定。只清绑定会被组字残留的 didChange 写回。
+        model.controller.clearComposer()
+        model.text = ""
+        let cleared = Self.waitUntil(timeout: 1) {
+            host.view.layoutIfNeeded()
+            return textView.markedTextRange == nil && (textView.text ?? "").isEmpty && model.text.isEmpty
+        }
+        #expect(cleared)
+        #expect(textView.markedTextRange == nil)
+        #expect(textView.text == "")
+        #expect(model.text == "")
+
+        // 组字残留若写回绑定，发送后的输入框会重新出现旧文字。
+        textView.delegate?.textViewDidChange?(textView)
+        #expect(model.text == "")
+        window.isHidden = true
+    }
+
+    @Test("发送后残留组字会让后续编辑反复回写；先清视图再清绑定则不会")
+    func leftoverMarkedTextCausesRepeatedWriteback() throws {
+        let model = ComposerClearProbeModel(text: "nihao")
+        let host = UIHostingController(rootView: ComposerClearProbe(model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        let textView = try #require(Self.findTextView(in: host.view))
+        model.controller.attach(textView)
+        #expect(textView.becomeFirstResponder())
+        textView.text = ""
+        textView.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        try #require(textView.markedTextRange != nil)
+        model.text = "nihao"
+
+        // 只清绑定也必须丢掉组字，否则下一次编辑会把旧字写回，输入框跟着反复布局。
+        model.text = ""
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        textView.delegate?.textViewDidChange?(textView)
+        let writeback = model.text
+        #expect(textView.markedTextRange == nil)
+        #expect(textView.text == "")
+        #expect(writeback == "")
+
+        for index in 0..<20 {
+            textView.text = "a\(index)"
+            textView.delegate?.textViewDidChange?(textView)
+            host.view.layoutIfNeeded()
+        }
+        #expect(model.text == "a19")
+        window.isHidden = true
+    }
+
+    @Test("clearComposer 能丢掉未提交组字并清空输入框")
+    func clearComposerDropsMarkedText() throws {
+        let controller = ChatInputController()
+        let textView = ComposerUITextView()
+        controller.attach(textView)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        window.addSubview(textView)
+        window.makeKeyAndVisible()
+        #expect(textView.becomeFirstResponder())
+
+        textView.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0))
+        try #require(textView.markedTextRange != nil)
+        #expect(textView.text == "nihao")
+
+        controller.clearComposer()
+        #expect(textView.markedTextRange == nil)
+        #expect(textView.text == "")
+        window.isHidden = true
+    }
+
+    private static func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    private static func findTextView(in view: UIView) -> UITextView? {
+        if let textView = view as? UITextView { return textView }
+        for child in view.subviews {
+            if let found = findTextView(in: child) { return found }
+        }
+        return nil
+    }
+
     // MARK: - 本机布局设置
 
     @Test("输入栏布局设置默认为双行并归一化非法值")
@@ -491,4 +610,21 @@ struct ComposerStateTests {
         #expect(linkState.previewHighlightRange == nil)
     }
     #endif
+}
+
+@MainActor
+@Observable
+private final class ComposerClearProbeModel {
+    var text: String
+    let controller = ChatInputController()
+    init(text: String) { self.text = text }
+}
+
+private struct ComposerClearProbe: View {
+    @Bindable var model: ComposerClearProbeModel
+
+    var body: some View {
+        ChatInputTextView(text: $model.text, maxLines: 5, controller: model.controller)
+            .frame(width: 280, height: 44)
+    }
 }

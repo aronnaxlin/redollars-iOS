@@ -393,14 +393,20 @@ struct ChatScreen: View {
             let accepted = await store.send(text, replyTo: replyID)
             isSending = false
             if accepted {
-                replyTarget = nil
-                if draft == text { draft = "" }
+                if replyTarget?.id.value == replyID { replyTarget = nil }
+                // 不动 `draft`：输入栏点发送时已经清空，现在里面的是用户正在打的下一条。
                 // 发出去了才回到最新。翻历史时**编辑**不打扰，**发送**才归位。
                 sendCount += 1
             } else {
+                draft = Self.draftRestoring(unsent: text, current: draft)
                 sendNotice = store.lastSendError ?? "无法发送"
             }
         }
+    }
+
+    /// 没发出去的文字还给输入框。等待期间已经打了下一条时，两段都留下。
+    static func draftRestoring(unsent: String, current: String) -> String {
+        current.isEmpty || current == unsent ? unsent : unsent + "\n" + current
     }
 
     /// 标题胶囊：常驻「指示灯 + Dollars」，点按展开显示在线人数。
