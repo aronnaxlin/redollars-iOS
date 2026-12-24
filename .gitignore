@@ -1,6 +1,7 @@
-# Root markdown files (except README.md)
+# Root markdown files (except README.md and AGENTS.md)
 /*.md
 !/README.md
+!/AGENTS.md
 
 # Skills and agent directories
 skills/
