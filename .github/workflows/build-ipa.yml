@@ -5,33 +5,66 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'project.yml'
 
 jobs:
-  build:
-    name: Build and Release IPA
-    runs-on: macos-latest
-    permissions:
-      contents: write
-    
+  decide:
+    name: Decide whether to publish
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.decide.outputs.should_publish }}
+      app_version: ${{ steps.decide.outputs.app_version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        
+        with:
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Decide publish
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep 'MARKETING_VERSION' project.yml | awk -F'"' '{print $2}')
+          TAG_FLAG="--no-tag-exists"
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            TAG_FLAG="--tag-exists"
+          fi
+          python3 .github/scripts/marketing_version.py release \
+            --event-name "$EVENT_NAME" \
+            --before "${BEFORE_SHA:-}" \
+            --after HEAD \
+            "$TAG_FLAG"
+
+  build:
+    name: Build and Release IPA
+    needs: decide
+    if: needs.decide.outputs.should_publish == 'true'
+    runs-on: macos-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Extract Version
         id: extract_version
         run: |
           VERSION=$(grep 'MARKETING_VERSION' project.yml | awk -F'"' '{print $2}')
           if [ -z "$VERSION" ]; then VERSION="latest"; fi
           echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
-        
+
       - name: Install XcodeGen
         run: brew install xcodegen
-        
+
       - name: Generate Xcode Project
         run: xcodegen generate
-        
+
       - name: Build Unsigned Archive
         run: |
           xcodebuild archive \
@@ -43,19 +76,19 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY=""
-            
+
       - name: Create IPA (Unsigned)
         run: |
           mkdir -p Payload
           mv build/ReDollars.xcarchive/Products/Applications/ReDollars.app Payload/
           zip -r9 ReDollars.ipa Payload
-          
+
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ReDollars-IPA
           path: ReDollars.ipa
-          
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:

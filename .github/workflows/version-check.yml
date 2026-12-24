@@ -1,0 +1,22 @@
+name: Version Check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Require MARKETING_VERSION bump
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch origin "${{ github.base_ref }}"
+
+      - name: Require a version bump for app source changes
+        run: python3 .github/scripts/marketing_version.py pr --base-ref "origin/${{ github.base_ref }}" --head-ref HEAD
