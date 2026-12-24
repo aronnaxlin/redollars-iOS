@@ -81,7 +81,9 @@ final class KeyboardOverlapModel: ObservableObject {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 let hiding = note.name == UIResponder.keyboardWillHideNotification
                 let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
-                let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+                let duration = (
+                    note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber
+                )?.doubleValue ?? 0
                 MainActor.assumeIsolated {
                     self?.handle(hiding: hiding, frame: frame, duration: duration)
                 }
