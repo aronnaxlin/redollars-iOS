@@ -22,6 +22,8 @@ struct ChatComposer: View {
     /// 表情面板开关。与键盘互斥：开面板收键盘、键盘弹出收面板（对照 Android Composer）。
     /// **状态归 ChatScreen**：列表下拖收起（像键盘）需要滚动回调能改它。
     @Binding var showSmilies: Bool
+    /// 上一条还在发。只挡住再次发送和附件，**不锁输入框**：发送要等网站发帖返回，
+    /// 弱网下是好几秒，锁住就等于点了没反应。
     let isSending: Bool
     /// 图片上传用的后端 Bearer JWT（来自 rymk-auth 授权）。未授权时图片上传会被服务器拒。
     let uploadToken: String?
@@ -78,7 +80,7 @@ struct ChatComposer: View {
     }
 
     private var isFormattingDisabled: Bool {
-        isSending || recorder.phase != .idle
+        recorder.phase != .idle
     }
 
     private var inputFieldFill: Color {
@@ -345,7 +347,6 @@ struct ChatComposer: View {
         // 写进绑定，中文输入时发送键不出现。详见 ChatInputTextView 的文件注释。
         ChatInputTextView(
             text: $text,
-            isEnabled: !isSending,
             maxLines: 5,
             controller: inputController,
             suppressesSystemEditMenu: formatter.isVisible,
@@ -458,7 +459,11 @@ struct ChatComposer: View {
     /// 发送键与硬件 Return 共用：无内容或正在发送时不发。
     private func sendFromComposer() {
         guard canSend, !isSending else { return }
-        onSend(text)
+        // 以输入框里的实时文本为准，组字未上屏的拼音也要发出去并立刻清掉。
+        let outgoing = inputController.currentText.isEmpty ? text : inputController.currentText
+        inputController.clearComposer()
+        text = ""
+        onSend(outgoing)
     }
 
     /// 发送键：无内容时灰色禁用，有内容点亮。
