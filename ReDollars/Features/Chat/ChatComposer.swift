@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 ///
 /// 布局支持两种本机模式（`ComposerLayoutMode`）：
 /// - **双行（默认）**：第一行输入框 + 发送，第二行表情 / 媒体 / 语音 / 文件 / `Aa`，
-///   内联格式栏展开在输入卡片顶部；
+///   内联格式栏展开在输入卡片顶部，卡片只向上长；
 /// - **单行**：经典 `+` 菜单 + 胶囊输入栏，内联格式栏浮动在输入栏上方，菜单内提供「文本格式」入口。
 struct ChatComposer: View {
 
@@ -51,6 +51,7 @@ struct ChatComposer: View {
     @AppStorage(ComposerLayoutMode.storageKey) private var storedLayoutRaw =
         ComposerLayoutMode.defaultMode.rawValue
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotosPicker = false
@@ -91,20 +92,27 @@ struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 4) {
-            if let uploadStatus {
-                Text(uploadStatus)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .transition(.opacity)
+            Group {
+                if let uploadStatus {
+                    Text(uploadStatus)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .transition(.opacity)
+                }
+                if recorder.phase == .idle, isEditing || replyTarget != nil {
+                    contextStrip
+                }
+                if recorder.phase == .idle, !showSmilies, !mentionCandidates.isEmpty {
+                    mentionSuggestions
+                }
             }
-            if recorder.phase == .idle, isEditing || replyTarget != nil {
-                contextStrip
-            }
-            if recorder.phase == .idle, !showSmilies, !mentionCandidates.isEmpty {
-                mentionSuggestions
-            }
+            .modifier(ComposerToolsLift(
+                progress: toolsProgress, growth: toolsGrowth, reduceMotion: reduceMotion
+            ))
+            .animation(toolsAnimation, value: formatter.isVisible)
+            .animation(toolsAnimation, value: toolsGrowth)
             switch recorder.phase {
             case .idle:
                 if layoutMode.isTwoRow {
@@ -171,6 +179,9 @@ struct ChatComposer: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 6)
+        // 工具画在控件行之外，这里只把它占的高度报给宿主（命中区域与列表底部内边距）。
+        // 宿主按底边对齐，顶上加多少都不会推动下面的控件行。
+        .padding(.top, formatter.isVisible ? toolsGrowth : 0)
         // ⚠️ 同样**不加容器背景** —— 输入栏是浮动控件，不是挡板
         // 相册选择：多选图片**或视频**。图片走图片通道（需 Bearer），视频走文件通道。
         .photosPicker(
@@ -199,19 +210,10 @@ struct ChatComposer: View {
 
     // MARK: - 双行输入栏（iOS 默认）
 
+    /// 控件行只排自己：工具卡片和工具按钮是它的背景与浮层，开合不进这里的布局，
+    /// 所以 `Aa` 和输入框没有任何随菜单变化的位置输入。
     private var twoRowComposer: some View {
         VStack(spacing: 0) {
-            if formatter.isVisible {
-                formatterBarView
-                    .padding(.horizontal, 6)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-
-                Divider()
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 6)
-            }
-
             // 第一行：输入框 + 发送按钮
             HStack(alignment: .bottom, spacing: 8) {
                 inputTextField
@@ -223,7 +225,7 @@ struct ChatComposer: View {
                     .padding(.bottom, 2)
             }
             .padding(.horizontal, 10)
-            .padding(.top, formatter.isVisible ? 0 : 8)
+            .padding(.top, ComposerToolsMetrics.cardRestingTopPadding)
 
             // 第二行：表情 / 媒体 / 语音 / 文件 / Aa
             HStack(spacing: 6) {
@@ -262,81 +264,104 @@ struct ChatComposer: View {
             .padding(.top, 5)
             .padding(.bottom, 6)
         }
-        .floatingSurface(in: .rect(cornerRadius: 22, style: .continuous))
-        .animation(.snappy(duration: 0.2), value: formatter.isVisible)
-        .animation(.snappy(duration: 0.18), value: formatter.isLinkMode)
+        .background {
+            ComposerCardSurface(progress: toolsProgress, barHeight: toolsBarHeight, reduceMotion: reduceMotion)
+                .animation(toolsAnimation, value: formatter.isVisible)
+                .animation(toolsAnimation, value: toolsBarHeight)
+        }
+        .overlay(alignment: .top) { toolsLayer }
+    }
+
+    // MARK: - 文本工具的开合
+
+    private var toolsProgress: Double { formatter.isVisible ? 1 : 0 }
+
+    private var toolsBarHeight: CGFloat {
+        ComposerToolsMetrics.barHeight(showsLinkRow: formatter.showsLinkRow)
+    }
+
+    private var toolsGrowth: CGFloat {
+        ComposerToolsMetrics.growth(barHeight: toolsBarHeight, layout: layoutMode)
+    }
+
+    private var toolsAnimation: Animation {
+        ComposerToolsTimeline.animation(reduceMotion: reduceMotion)
+    }
+
+    private var toolsLayer: some View {
+        ComposerToolsLayer(
+            progress: toolsProgress,
+            barHeight: toolsBarHeight,
+            isOpen: formatter.isVisible,
+            layout: layoutMode,
+            reduceMotion: reduceMotion,
+            tools: formatterBarView
+        )
+        .animation(toolsAnimation, value: formatter.isVisible)
+        .animation(toolsAnimation, value: toolsBarHeight)
     }
 
     // MARK: - 经典单行输入栏
 
     private var singleRowComposer: some View {
-        // 格式栏向上占位，输入框底部跟随键盘安全区。键盘上方多留空间给选区手柄。
-        VStack(spacing: 6) {
-            if formatter.isVisible {
-                formatterBarView
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                    .floatingSurface(in: .rect(cornerRadius: 18, style: .continuous))
-                    .padding(.horizontal, 2)
-            }
-
-            FloatingGroup(spacing: 8) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    // 胶囊**外**的独立圆钮。附件菜单：图片走相册、视频/文件走文件选择器、语音、文本格式。
-                    Menu {
-                        Button {
-                            showPhotosPicker = true
-                        } label: {
-                            // 相册含图片与视频，故不叫「图片」
-                            Label("从相册上传", systemImage: "photo.on.rectangle")
-                        }
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("从文件上传", systemImage: "folder")
-                        }
-                        // 语音从输入框右钮挪进来 —— 那个位置让给了表情面板。
-                        Button(action: startVoiceRecording) {
-                            Label("语音消息", systemImage: "mic")
-                        }
-                        Button(action: toggleManualFormatter) {
-                            Label("文本格式", systemImage: "textformat")
-                        }
-                        .disabled(isFormattingDisabled)
+        FloatingGroup(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                // 胶囊**外**的独立圆钮。附件菜单：图片走相册、视频/文件走文件选择器、语音、文本格式。
+                Menu {
+                    Button {
+                        showPhotosPicker = true
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 36, height: 36)
-                            .floatingSurface(in: .circle, interactive: true)
+                        // 相册含图片与视频，故不叫「图片」
+                        Label("从相册上传", systemImage: "photo.on.rectangle")
                     }
-                    .buttonStyle(.plain)
-
-                    HStack(alignment: .bottom, spacing: 4) {
-                        inputTextField
-
-                        // 双键并排：表情靠左、发送靠右，发送无内容时灰色禁用。
-                        // 固定高度是垂直居中的前提：单行时文本中心在距底 19pt，
-                        // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
-                        smileyButton
-                            .frame(width: 30, height: 30)
-                            .padding(.bottom, 4)
-                        sendButton
-                            .frame(width: 30, height: 30)
-                            .padding(.trailing, 3)
-                            .padding(.bottom, 4)
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("从文件上传", systemImage: "folder")
                     }
-                    .padding(.leading, 15)
-                    .padding(.trailing, 5)
-                    // ⚠️ **不能用 `.capsule`**（Telegram 也不用）。胶囊的圆角半径恒为高度的一半：
-                    // 单行时高 36、半径 18 看着正常，长到 5 行时高 ~120、半径变成 60，
-                    // 左上角的弧线把填充区推向右侧，文字直接落到填充区外面去。
-                    // 固定半径的圆角矩形长高时圆角不变；单行时 36 高配 18 半径，
-                    // 外观与胶囊一致，所以单行观感没有任何损失。
-                    .floatingSurface(in: .rect(cornerRadius: 18, style: .continuous))
+                    // 语音从输入框右钮挪进来 —— 那个位置让给了表情面板。
+                    Button(action: startVoiceRecording) {
+                        Label("语音消息", systemImage: "mic")
+                    }
+                    Button(action: toggleManualFormatter) {
+                        Label("文本格式", systemImage: "textformat")
+                    }
+                    .disabled(isFormattingDisabled)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                        .floatingSurface(in: .circle, interactive: true)
                 }
+                .buttonStyle(.plain)
+
+                HStack(alignment: .bottom, spacing: 4) {
+                    inputTextField
+
+                    // 双键并排：表情靠左、发送靠右，发送无内容时灰色禁用。
+                    // 固定高度是垂直居中的前提：单行时文本中心在距底 19pt，
+                    // 插槽高 30pt 配 4pt 底距 → 中心同样在 19pt，正好对齐。
+                    smileyButton
+                        .frame(width: 30, height: 30)
+                        .padding(.bottom, 4)
+                    sendButton
+                        .frame(width: 30, height: 30)
+                        .padding(.trailing, 3)
+                        .padding(.bottom, 4)
+                }
+                .padding(.leading, 15)
+                .padding(.trailing, 5)
+                // ⚠️ **不能用 `.capsule`**（Telegram 也不用）。胶囊的圆角半径恒为高度的一半：
+                // 单行时高 36、半径 18 看着正常，长到 5 行时高 ~120、半径变成 60，
+                // 左上角的弧线把填充区推向右侧，文字直接落到填充区外面去。
+                // 固定半径的圆角矩形长高时圆角不变；单行时 36 高配 18 半径，
+                // 外观与胶囊一致，所以单行观感没有任何损失。
+                .floatingSurface(in: .rect(cornerRadius: 18, style: .continuous))
             }
         }
+        // 工具条浮在输入行上方，底边固定。输入行不参与它的开合。
+        .overlay(alignment: .top) { toolsLayer }
         .padding(.bottom, showSmilies ? 0 : 8)
     }
 
@@ -426,12 +451,15 @@ struct ChatComposer: View {
         return Button(action: toggleManualFormatter) {
             Text("Aa")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .foregroundStyle(.secondary)
                 .frame(width: 36, height: 34)
-                .background(
+                .background {
+                    // 菜单开没开只看这块底：原位淡入淡出，字本身不变。
                     Circle()
-                        .fill(isActive ? Color.accentColor.opacity(0.16) : .clear)
-                )
+                        .fill(Color.accentColor.opacity(0.16))
+                        .opacity(isActive ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.18), value: isActive)
+                }
                 .contentShape(.circle)
         }
         .buttonStyle(PressableButtonStyle())
